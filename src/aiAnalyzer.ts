@@ -380,16 +380,21 @@ export async function runGeminiAllFramesAnalysis(params: {
       dataBase64: string;
     }> = [];
 
-    for (let f = start; f < end; f++) {
-      const encoded = await renderRunFrameToBase64(
-        activeRun,
-        f,
-        viewport.windowCenter,
-        viewport.windowWidth,
-        viewport.invert,
-        viewport.dsaEnabled,
-        viewport.shutterEnabled
-      );
+    const indices = Array.from({ length: end - start }, (_, k) => start + k);
+    const encodedList = await Promise.all(
+      indices.map((f) =>
+        renderRunFrameToBase64(
+          activeRun,
+          f,
+          viewport.windowCenter,
+          viewport.windowWidth,
+          viewport.invert,
+          viewport.dsaEnabled,
+          viewport.shutterEnabled
+        ).then((encoded) => ({ f, encoded }))
+      )
+    );
+    for (const { f, encoded } of encodedList) {
       if (encoded) {
         batchIndices.push(f);
         batchFrames.push({

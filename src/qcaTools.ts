@@ -133,7 +133,7 @@ export function classifyStenosisSeverity(stenosisPct: number): {
       severity: 'Severe',
       recommendation: 'Potential Stent / PCI Evaluation — Confirm w/ Cardiologist',
       colorHex: '#f43f5e',
-      badgeTextClass: 'text-rose-400',
+      badgeTextClass: 'text-rose-600 dark:text-rose-400',
     };
   }
   if (stenosisPct >= 50) {
@@ -141,14 +141,14 @@ export function classifyStenosisSeverity(stenosisPct: number): {
       severity: 'Moderate',
       recommendation: 'Borderline — FFR / Cardiologist Review',
       colorHex: '#f59e0b',
-      badgeTextClass: 'text-amber-400',
+      badgeTextClass: 'text-amber-600 dark:text-amber-400',
     };
   }
   return {
     severity: 'Mild',
     recommendation: 'Medical Therapy Typically Considered',
     colorHex: '#10b981',
-    badgeTextClass: 'text-emerald-400',
+    badgeTextClass: 'text-emerald-600 dark:text-emerald-400',
   };
 }
 

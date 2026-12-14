@@ -333,18 +333,45 @@ async function startServer() {
         });
       }
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: { parts },
-        config: {
-          systemInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: ANALYSIS_RESPONSE_SCHEMA,
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.MEDIUM,
-          },
-        },
-      });
+      const thinkingLevel =
+        mode === 'all_frames' ? ThinkingLevel.LOW : ThinkingLevel.MEDIUM;
+
+      let response;
+      let lastErr: unknown;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          response = await ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: { parts },
+            config: {
+              systemInstruction,
+              responseMimeType: 'application/json',
+              responseSchema: ANALYSIS_RESPONSE_SCHEMA,
+              thinkingConfig: {
+                thinkingLevel,
+              },
+            },
+          });
+          break;
+        } catch (err) {
+          lastErr = err;
+          const msg = err instanceof Error ? err.message : String(err);
+          const isRetryable =
+            msg.includes('429') ||
+            msg.includes('503') ||
+            msg.includes('RESOURCE_EXHAUSTED') ||
+            msg.includes('UNAVAILABLE');
+          if (!isRetryable || attempt === 2) {
+            throw err;
+          }
+          await new Promise((r) => setTimeout(r, 450 * Math.pow(2, attempt)));
+        }
+      }
+      if (!response) {
+        throw lastErr instanceof Error
+          ? lastErr
+          : new Error('Gemini request failed.');
+      }
 
       const rawText = (response.text || '').trim();
       if (!rawText) {

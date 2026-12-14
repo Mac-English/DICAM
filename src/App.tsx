@@ -24,6 +24,7 @@ import {
   Layers,
   Maximize2,
   Menu,
+  Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Pause,
@@ -34,6 +35,7 @@ import {
   SkipForward,
   Sparkles,
   Square,
+  Sun,
   Trash2,
   Upload,
   X,
@@ -207,9 +209,25 @@ export default function App() {
   );
   const [showAiBigScreen, setShowAiBigScreen] = useState(false);
 
-  // Collapsible Layout Panels (Left Series Sidebar & Upper 3-Line Menu Toolbar)
+  // Collapsible Layout Panels & Workstation Theme (Light / Dark)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [toolbarCollapsed, setToolbarCollapsed] = useState(false);
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    try {
+      return localStorage.getItem('cardiopacs_theme') === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    try {
+      localStorage.setItem('cardiopacs_theme', theme);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [theme]);
 
   // Refs for Canvas, Inputs, Playback & Pointer Dragging
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1311,7 +1329,7 @@ export default function App() {
 
   return (
     <div
-      className="flex h-screen w-screen overflow-hidden bg-[#0b0d10] text-slate-100 select-none"
+      className="flex h-screen w-screen overflow-hidden bg-slate-50 dark:bg-[#0b0d10] text-slate-900 dark:text-slate-100 select-none"
       onDragOver={(e) => {
         e.preventDefault();
         setIsDraggingOver(true);
@@ -1348,13 +1366,13 @@ export default function App() {
 
       {/* LEFT SIDEBAR (310px fixed, collapsible) */}
       {!sidebarCollapsed && (
-        <aside className="flex h-full w-[310px] shrink-0 flex-col border-r border-slate-800/80 bg-[#11151c]">
+        <aside className="flex h-full w-[310px] shrink-0 flex-col border-r border-slate-200 dark:border-slate-800/80 bg-white dark:bg-[#11151c]">
           {/* Workstation Brand + Minimize + Upload Actions */}
-          <div className="border-b border-slate-800/80 p-3.5">
+          <div className="border-b border-slate-200 dark:border-slate-800/80 p-3.5">
             <div className="mb-3 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Activity className="h-4 w-4 text-cyan-400" />
-                <span className="text-sm font-bold tracking-tight text-slate-100">
+                <Activity className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />
+                <span className="text-sm font-bold tracking-tight text-slate-900 dark:text-slate-100">
                   CardioPACS
                 </span>
               </div>
@@ -1362,7 +1380,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => filesInputRef.current?.click()}
-                  className="text-[11px] font-medium text-slate-400 hover:text-cyan-300"
+                  className="text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-cyan-700 dark:hover:text-cyan-300"
                   title="Select individual DICOM files"
                 >
                   Select Files
@@ -1370,7 +1388,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setSidebarCollapsed(true)}
-                  className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                  className="rounded p-1 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100"
                   title="Minimize image series sidebar"
                   aria-label="Minimize sidebar"
                 >
@@ -1393,13 +1411,13 @@ export default function App() {
 
           {scanProgress && (
             <div className="mt-2 space-y-1">
-              <div className="flex justify-between font-mono text-[10.5px] text-cyan-300">
+              <div className="flex justify-between font-mono text-[10.5px] text-cyan-700 dark:text-cyan-300">
                 <span>Parsing DICOM study</span>
                 <span>
                   {scanProgress.parsed} / {scanProgress.total}
                 </span>
               </div>
-              <div className="h-1 w-full overflow-hidden rounded bg-slate-800">
+              <div className="h-1 w-full overflow-hidden rounded bg-slate-200 dark:bg-slate-800">
                 <div
                   className="h-full bg-cyan-500 transition-all"
                   style={{
@@ -1412,14 +1430,14 @@ export default function App() {
         </div>
 
         {/* Dynamic Patient & Study Banner */}
-        <div className="border-b border-slate-800/80 bg-[#0d1016] px-3.5 py-3">
+        <div className="border-b border-slate-200 dark:border-slate-800/80 bg-slate-50 dark:bg-[#0d1016] px-3.5 py-3">
           {activePatientInfo ? (
             <div className="space-y-1.5">
               {patients.length > 1 && (
                 <select
                   value={activePatientKey}
                   onChange={(e) => handleSelectPatient(e.target.value)}
-                  className="mb-1 w-full rounded border border-slate-700 bg-[#11151c] px-2 py-1 text-xs font-medium text-cyan-300 focus:border-cyan-500 focus:outline-none"
+                  className="mb-1 w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#11151c] px-2 py-1 text-xs font-medium text-cyan-700 dark:text-cyan-300 focus:border-cyan-500 focus:outline-none"
                 >
                   {patients.map((p) => (
                     <option key={p.patientKey} value={p.patientKey}>
@@ -1429,24 +1447,24 @@ export default function App() {
                 </select>
               )}
 
-              <div className="truncate text-sm font-semibold text-slate-100">
+              <div className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
                 {activePatientInfo.patientName}
               </div>
 
-              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[11px] text-slate-300">
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[11px] text-slate-700 dark:text-slate-300">
                 <span>ID {activePatientInfo.patientId}</span>
-                <span className="text-slate-600">·</span>
+                <span className="text-slate-400 dark:text-slate-600">·</span>
                 <span>{activePatientInfo.patientSex}</span>
-                <span className="text-slate-600">·</span>
+                <span className="text-slate-400 dark:text-slate-600">·</span>
                 <span>{activePatientInfo.studyDate}</span>
               </div>
 
-              <div className="truncate text-[11.5px] text-slate-400">
+              <div className="truncate text-[11.5px] text-slate-500 dark:text-slate-400">
                 {activePatientInfo.institutionName} ·{' '}
                 {activePatientInfo.departmentName}
               </div>
 
-              <div className="truncate text-[11.5px] font-medium text-cyan-400/90">
+              <div className="truncate text-[11.5px] font-medium text-cyan-700 dark:text-cyan-400/90">
                 {activePatientInfo.studyDescription}
               </div>
             </div>
@@ -1458,8 +1476,8 @@ export default function App() {
         </div>
 
         {/* Filter Segmented Control + All Runs Grid Trigger */}
-        <div className="space-y-2 border-b border-slate-800/80 px-3.5 py-2.5">
-          <div className="grid grid-cols-3 gap-1 rounded-md bg-[#0b0d10] p-1">
+        <div className="space-y-2 border-b border-slate-200 dark:border-slate-800/80 px-3.5 py-2.5">
+          <div className="grid grid-cols-3 gap-1 rounded-md bg-slate-100 dark:bg-[#0b0d10] p-1">
             {(
               [
                 { id: 'ALL', label: `All (${patientRuns.length})` },
@@ -1473,8 +1491,8 @@ export default function App() {
                 onClick={() => setSidebarFilter(tab.id)}
                 className={`whitespace-nowrap rounded px-1.5 py-1 text-[11px] font-medium transition-colors ${
                   sidebarFilter === tab.id
-                    ? 'bg-[#1a2230] text-cyan-300'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'bg-white dark:bg-[#1a2230] text-cyan-700 dark:text-cyan-300 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
                 {tab.label}
@@ -1482,7 +1500,7 @@ export default function App() {
             ))}
           </div>
 
-          <div className="flex items-center justify-between text-[11px] text-slate-400">
+          <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
             <span className="font-mono">
               Showing {filteredRuns.length} / {patientRuns.length} runs
             </span>
@@ -1490,7 +1508,7 @@ export default function App() {
               type="button"
               disabled={patientRuns.length === 0}
               onClick={() => setShowGridModal(true)}
-              className="flex items-center gap-1 font-medium text-cyan-400 hover:text-cyan-300 disabled:opacity-40"
+              className="flex items-center gap-1 font-medium text-cyan-700 dark:text-cyan-400 hover:text-cyan-600 dark:hover:text-cyan-300 disabled:opacity-40"
             >
               <Grid className="h-3.5 w-3.5" />
               All Runs Grid
@@ -1512,12 +1530,12 @@ export default function App() {
               const cArm = formatCArmAngle(run.primaryAngle, run.secondaryAngle);
               const catColor =
                 run.category === 'STENT'
-                  ? 'text-amber-400'
+                  ? 'text-amber-600 dark:text-amber-400'
                   : run.category === 'ECG'
-                    ? 'text-emerald-400'
+                    ? 'text-emerald-600 dark:text-emerald-400'
                     : run.category === 'FLUORO'
-                      ? 'text-slate-400'
-                      : 'text-cyan-400';
+                      ? 'text-slate-500 dark:text-slate-400'
+                      : 'text-cyan-700 dark:text-cyan-400';
 
               return (
                 <button
@@ -1526,11 +1544,11 @@ export default function App() {
                   onClick={() => selectRun(run.id, 0, true)}
                   className={`flex w-full items-center gap-2.5 rounded-md border p-2 text-left transition-colors ${
                     isActive
-                      ? 'border-cyan-500/80 bg-[#172130]'
-                      : 'border-slate-800/70 bg-[#0d1016] hover:border-slate-700 hover:bg-[#131820]'
+                      ? 'border-cyan-500/80 bg-cyan-50/70 dark:bg-[#172130]'
+                      : 'border-slate-200 dark:border-slate-800/70 bg-slate-50 dark:bg-[#0d1016] hover:border-slate-300 dark:hover:border-slate-700 hover:bg-slate-100 dark:hover:bg-[#131820]'
                   }`}
                 >
-                  <div className="h-14 w-14 shrink-0 overflow-hidden rounded border border-slate-800 bg-black">
+                  <div className="h-14 w-14 shrink-0 overflow-hidden rounded border border-slate-300 dark:border-slate-800 bg-black">
                     {run.thumbnailDataUrl ? (
                       <img
                         src={run.thumbnailDataUrl}
@@ -1538,7 +1556,7 @@ export default function App() {
                         className="h-full w-full object-contain"
                       />
                     ) : (
-                      <div className="flex h-full w-full items-center justify-center font-mono text-[9px] text-slate-600">
+                      <div className="flex h-full w-full items-center justify-center font-mono text-[9px] text-slate-500">
                         {run.modality}
                       </div>
                     )}
@@ -1546,7 +1564,7 @@ export default function App() {
 
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-xs font-semibold text-slate-100">
+                      <span className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
                         Run #{run.seriesNumber}
                       </span>
                       <span
@@ -1556,11 +1574,11 @@ export default function App() {
                       </span>
                     </div>
 
-                    <div className="truncate text-xs font-medium text-slate-200">
+                    <div className="truncate text-xs font-medium text-slate-800 dark:text-slate-200">
                       {cArm !== 'N/A' ? cArm : run.seriesDescription}
                     </div>
 
-                    <div className="truncate text-[11px] text-slate-400">
+                    <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">
                       {run.seriesDescription}
                     </div>
 
@@ -1571,7 +1589,9 @@ export default function App() {
                       {run.decodeError && (
                         <>
                           <span>·</span>
-                          <span className="text-rose-400">Err</span>
+                          <span className="text-rose-600 dark:text-rose-400">
+                            Err
+                          </span>
                         </>
                       )}
                     </div>
@@ -1584,8 +1604,8 @@ export default function App() {
 
         {/* Background Preloading Progress Footer */}
         {patientRuns.length > 0 && (
-          <div className="border-t border-slate-800/80 bg-[#0d1016] px-3.5 py-2">
-            <div className="flex items-center justify-between font-mono text-[11px] text-slate-400">
+          <div className="border-t border-slate-200 dark:border-slate-800/80 bg-slate-50 dark:bg-[#0d1016] px-3.5 py-2">
+            <div className="flex items-center justify-between font-mono text-[11px] text-slate-500 dark:text-slate-400">
               <span>
                 Preloaded {preloadedCount}/{patientRuns.length} runs
               </span>
@@ -1596,7 +1616,7 @@ export default function App() {
                 %
               </span>
             </div>
-            <div className="mt-1 h-1 w-full overflow-hidden rounded bg-slate-800">
+            <div className="mt-1 h-1 w-full overflow-hidden rounded bg-slate-200 dark:bg-slate-800">
               <div
                 className="h-full bg-cyan-500 transition-all duration-200"
                 style={{
@@ -1610,9 +1630,9 @@ export default function App() {
       )}
 
       {/* MAIN DIAGNOSTIC WORKSPACE */}
-      <main className="flex min-w-0 flex-1 flex-col bg-[#0b0d10]">
-        {/* COMPACT TOP STRIP WITH 3-LINE MENU + COLLAPSIBLE PACS TOOLBAR (#131820) */}
-        <header className="shrink-0 border-b border-slate-800/80 bg-[#131820]">
+      <main className="flex min-w-0 flex-1 flex-col bg-slate-50 dark:bg-[#0b0d10]">
+        {/* COMPACT TOP STRIP WITH 3-LINE MENU + COLLAPSIBLE PACS TOOLBAR */}
+        <header className="shrink-0 border-b border-slate-200 dark:border-slate-800/80 bg-white dark:bg-[#131820]">
           {/* Always-visible minimal control bar */}
           <div className="flex items-center justify-between gap-2 px-3 py-1.5">
             <div className="flex items-center gap-2 min-w-0">
@@ -1620,10 +1640,10 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setSidebarCollapsed(false)}
-                  className="flex items-center gap-1.5 whitespace-nowrap rounded border border-slate-700 bg-[#0b0d10] px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-cyan-500 hover:text-cyan-300"
+                  className="flex items-center gap-1.5 whitespace-nowrap rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0b0d10] px-2.5 py-1 text-xs font-medium text-slate-800 dark:text-slate-200 hover:border-cyan-500 hover:text-cyan-700 dark:hover:text-cyan-300"
                   title="Show left image series sidebar"
                 >
-                  <PanelLeftOpen className="h-3.5 w-3.5 text-cyan-400" />
+                  <PanelLeftOpen className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
                   <span>Series ({patientRuns.length})</span>
                 </button>
               )}
@@ -1633,8 +1653,8 @@ export default function App() {
                 onClick={() => setToolbarCollapsed((c) => !c)}
                 className={`flex items-center gap-1.5 whitespace-nowrap rounded border px-2.5 py-1 text-xs font-medium transition-colors ${
                   !toolbarCollapsed
-                    ? 'border-cyan-500/60 bg-cyan-500/10 text-cyan-200'
-                    : 'border-slate-700 bg-[#0b0d10] text-slate-200 hover:border-slate-500'
+                    ? 'border-cyan-500/60 bg-cyan-50 dark:bg-cyan-500/10 text-cyan-800 dark:text-cyan-200'
+                    : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0b0d10] text-slate-700 dark:text-slate-200 hover:border-slate-400 dark:hover:border-slate-500'
                 }`}
                 title={
                   toolbarCollapsed
@@ -1647,7 +1667,7 @@ export default function App() {
               </button>
 
               {activeRun && (
-                <span className="truncate font-mono text-[11px] text-slate-400">
+                <span className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
                   Run #{activeRun.seriesNumber} ·{' '}
                   {formatCArmAngle(
                     activeRun.primaryAngle,
@@ -1674,13 +1694,39 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setShowAiBigScreen(true)}
-                  className="flex items-center gap-1.5 whitespace-nowrap rounded border border-cyan-500/60 bg-cyan-500/15 px-2.5 py-1 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/25"
+                  className="flex items-center gap-1.5 whitespace-nowrap rounded border border-cyan-500/60 bg-cyan-50 dark:bg-cyan-500/15 px-2.5 py-1 text-xs font-semibold text-cyan-800 dark:text-cyan-200 hover:bg-cyan-100 dark:hover:bg-cyan-500/25"
                   title="Open AI Analysis Report in Big Screen"
                 >
-                  <Maximize2 className="h-3.5 w-3.5 text-cyan-400" />
+                  <Maximize2 className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
                   <span>Big Screen AI Report</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={() =>
+                  setTheme((t) => (t === 'dark' ? 'light' : 'dark'))
+                }
+                className="flex items-center gap-1.5 whitespace-nowrap rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0b0d10] px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-cyan-500/60 hover:text-cyan-700 dark:hover:text-cyan-300"
+                title={
+                  theme === 'dark'
+                    ? 'Switch to Clinical Light Theme'
+                    : 'Switch to PACS Dark Theme'
+                }
+                aria-label="Toggle Light or Dark theme"
+              >
+                {theme === 'dark' ? (
+                  <>
+                    <Sun className="h-3.5 w-3.5 text-amber-400" />
+                    <span>Light</span>
+                  </>
+                ) : (
+                  <>
+                    <Moon className="h-3.5 w-3.5 text-slate-700" />
+                    <span>Dark</span>
+                  </>
+                )}
+              </button>
 
               <button
                 type="button"
@@ -1689,7 +1735,7 @@ export default function App() {
                 className={`flex items-center gap-1.5 whitespace-nowrap rounded border px-2.5 py-1 text-xs font-semibold transition-colors disabled:opacity-40 ${
                   aiDrawerOpen || (activeRun && aiAnalysesByRun[activeRun.id])
                     ? 'border-cyan-500 bg-cyan-600 text-white hover:bg-cyan-500'
-                    : 'border-cyan-500/60 bg-cyan-950/40 text-cyan-300 hover:bg-cyan-500/20'
+                    : 'border-cyan-500/60 bg-cyan-50 dark:bg-cyan-950/40 text-cyan-800 dark:text-cyan-300 hover:bg-cyan-100 dark:hover:bg-cyan-500/20'
                 }`}
                 title="Open Gemini AI X-Ray & Blood Flow Inspector"
               >
@@ -1701,12 +1747,12 @@ export default function App() {
 
           {/* Collapsible 2-Row PACS Icon Toolbar */}
           {!toolbarCollapsed && (
-            <div className="border-t border-slate-800/70 px-3 py-2">
+            <div className="border-t border-slate-200 dark:border-slate-800/70 px-3 py-2">
               {/* Row 1: Primary Interaction Tools, W/L Presets & Reports/Exports */}
               <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5">
                 <div className="flex flex-wrap items-center gap-1.5">
               {/* Left-Click Tool Modes */}
-              <div className="flex items-center gap-1 rounded-md border border-slate-800 bg-[#0b0d10] p-0.5">
+              <div className="flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-[#0b0d10] p-0.5">
                 {(
                   [
                     {
@@ -1753,7 +1799,7 @@ export default function App() {
                       className={`flex items-center gap-1.5 whitespace-nowrap rounded px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-40 ${
                         active
                           ? 'bg-cyan-600 text-white'
-                          : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                          : 'text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
                       }`}
                     >
                       <Icon className="h-3.5 w-3.5 shrink-0" />
@@ -1764,7 +1810,7 @@ export default function App() {
               </div>
 
               {/* W/L Presets */}
-              <div className="flex items-center gap-1 rounded-md border border-slate-800 bg-[#0b0d10] p-0.5">
+              <div className="flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-[#0b0d10] p-0.5">
                 {(
                   [
                     { id: 'default', label: 'Default' },
@@ -1780,8 +1826,8 @@ export default function App() {
                     onClick={() => applyWlPreset(p.id)}
                     className={`whitespace-nowrap rounded px-2 py-1 text-[11.5px] font-medium transition-colors disabled:opacity-40 ${
                       activePreset === p.id
-                        ? 'bg-slate-700 text-cyan-300'
-                        : 'text-slate-400 hover:text-slate-200'
+                        ? 'bg-white dark:bg-slate-700 text-cyan-700 dark:text-cyan-300 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                     }`}
                   >
                     {p.label}
@@ -1796,9 +1842,9 @@ export default function App() {
                 type="button"
                 disabled={patientRuns.length === 0}
                 onClick={() => setShowReportModal(true)}
-                className="flex items-center gap-1.5 whitespace-nowrap rounded border border-slate-700 bg-[#0d1016] px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-cyan-500 hover:text-cyan-300 disabled:opacity-40"
+                className="flex items-center gap-1.5 whitespace-nowrap rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0d1016] px-2.5 py-1 text-xs font-medium text-slate-800 dark:text-slate-200 hover:border-cyan-500 hover:text-cyan-700 dark:hover:text-cyan-300 disabled:opacity-40"
               >
-                <FileBarChart2 className="h-3.5 w-3.5 text-cyan-400" />
+                <FileBarChart2 className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
                 <span>
                   Blockage &amp; Stent Report
                   {studyFindings.length > 0 ? ` (${studyFindings.length})` : ''}
@@ -1809,7 +1855,7 @@ export default function App() {
                 type="button"
                 disabled={!activeRun}
                 onClick={handleSaveFrame}
-                className="flex items-center gap-1.5 whitespace-nowrap rounded border border-slate-700 bg-[#0d1016] px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-slate-500 disabled:opacity-40"
+                className="flex items-center gap-1.5 whitespace-nowrap rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0d1016] px-2.5 py-1 text-xs font-medium text-slate-800 dark:text-slate-200 hover:border-slate-400 dark:hover:border-slate-500 disabled:opacity-40"
                 title="Save current frame as high-res PNG with HUD & QCA marks"
               >
                 <Camera className="h-3.5 w-3.5" />
@@ -1820,7 +1866,7 @@ export default function App() {
                 type="button"
                 disabled={!activeRun || exportProgress.active}
                 onClick={handleExportGif}
-                className="flex items-center gap-1.5 whitespace-nowrap rounded border border-slate-700 bg-[#0d1016] px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-slate-500 disabled:opacity-40"
+                className="flex items-center gap-1.5 whitespace-nowrap rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0d1016] px-2.5 py-1 text-xs font-medium text-slate-800 dark:text-slate-200 hover:border-slate-400 dark:hover:border-slate-500 disabled:opacity-40"
               >
                 <ImageDown className="h-3.5 w-3.5" />
                 <span>Export GIF</span>
@@ -1839,7 +1885,7 @@ export default function App() {
           </div>
 
           {/* Row 2: Image Processing Toggles & Quick Actions */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/70 pt-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 dark:border-slate-800/70 pt-1.5">
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
@@ -1849,8 +1895,8 @@ export default function App() {
                 }
                 className={`flex items-center gap-1.5 whitespace-nowrap rounded border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-40 ${
                   viewport.dsaEnabled
-                    ? 'border-cyan-500 bg-cyan-500/20 text-cyan-200'
-                    : 'border-slate-800 bg-[#0b0d10] text-slate-300 hover:border-slate-700'
+                    ? 'border-cyan-500 bg-cyan-50 dark:bg-cyan-500/20 text-cyan-800 dark:text-cyan-200'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0b0d10] text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
                 title="Real-time DSA background subtraction"
               >
@@ -1864,10 +1910,10 @@ export default function App() {
                 type="button"
                 disabled={!activeRun || activeRun.numFrames < 2}
                 onClick={handlePeakContrast}
-                className="flex items-center gap-1.5 whitespace-nowrap rounded border border-slate-800 bg-[#0b0d10] px-2.5 py-1 text-xs font-medium text-slate-300 hover:border-slate-700 hover:text-cyan-300 disabled:opacity-40"
+                className="flex items-center gap-1.5 whitespace-nowrap rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0b0d10] px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700 hover:text-cyan-700 dark:hover:text-cyan-300 disabled:opacity-40"
                 title="Jump to frame with peak contrast opacification in central ROI"
               >
-                <Sparkles className="h-3.5 w-3.5 text-cyan-400" />
+                <Sparkles className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
                 <span>Peak Contrast</span>
               </button>
 
@@ -1877,8 +1923,8 @@ export default function App() {
                 onClick={() => setViewport((v) => ({ ...v, invert: !v.invert }))}
                 className={`whitespace-nowrap rounded border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-40 ${
                   viewport.invert
-                    ? 'border-cyan-500 bg-cyan-500/20 text-cyan-200'
-                    : 'border-slate-800 bg-[#0b0d10] text-slate-300 hover:border-slate-700'
+                    ? 'border-cyan-500 bg-cyan-50 dark:bg-cyan-500/20 text-cyan-800 dark:text-cyan-200'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0b0d10] text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
                 title="Invert grayscale polarity (I)"
               >
@@ -1896,8 +1942,8 @@ export default function App() {
                 }
                 className={`flex items-center gap-1 whitespace-nowrap rounded border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-40 ${
                   viewport.shutterEnabled && activeRun?.shutter
-                    ? 'border-cyan-500 bg-cyan-500/20 text-cyan-200'
-                    : 'border-slate-800 bg-[#0b0d10] text-slate-300 hover:border-slate-700'
+                    ? 'border-cyan-500 bg-cyan-50 dark:bg-cyan-500/20 text-cyan-800 dark:text-cyan-200'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0b0d10] text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
                 title="Apply DICOM display shutter masking"
               >
@@ -1913,8 +1959,8 @@ export default function App() {
                 }
                 className={`flex items-center gap-1 whitespace-nowrap rounded border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-40 ${
                   viewport.hudVisible
-                    ? 'border-cyan-500 bg-cyan-500/20 text-cyan-200'
-                    : 'border-slate-800 bg-[#0b0d10] text-slate-300 hover:border-slate-700'
+                    ? 'border-cyan-500 bg-cyan-50 dark:bg-cyan-500/20 text-cyan-800 dark:text-cyan-200'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0b0d10] text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
                 title="Toggle 4-corner clinical HUD overlay (H)"
               >
@@ -1930,7 +1976,7 @@ export default function App() {
                 type="button"
                 disabled={!activeRun}
                 onClick={handleClearMarks}
-                className="flex items-center gap-1 whitespace-nowrap rounded border border-slate-800 bg-[#0b0d10] px-2.5 py-1 text-xs font-medium text-slate-300 hover:border-rose-500/50 hover:text-rose-300 disabled:opacity-40"
+                className="flex items-center gap-1 whitespace-nowrap rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0b0d10] px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-rose-400 dark:hover:border-rose-500/50 hover:text-rose-600 dark:hover:text-rose-300 disabled:opacity-40"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 <span>Clear Marks</span>
@@ -1940,7 +1986,7 @@ export default function App() {
                 type="button"
                 disabled={!activeRun}
                 onClick={handleResetView}
-                className="flex items-center gap-1 whitespace-nowrap rounded border border-slate-800 bg-[#0b0d10] px-2.5 py-1 text-xs font-medium text-slate-300 hover:border-slate-700 hover:text-white disabled:opacity-40"
+                className="flex items-center gap-1 whitespace-nowrap rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0b0d10] px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700 hover:text-slate-900 dark:hover:text-white disabled:opacity-40"
                 title="Reset zoom, pan, and W/L (R or Double-Click)"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
@@ -1953,10 +1999,10 @@ export default function App() {
                   onClick={() => setAiOverlayVisible((v) => !v)}
                   className={`flex items-center gap-1 whitespace-nowrap rounded border px-2.5 py-1 text-xs font-medium transition-colors ${
                     aiOverlayVisible
-                      ? 'border-cyan-500 bg-cyan-500/20 text-cyan-200'
-                      : 'border-slate-800 bg-[#0b0d10] text-slate-400 hover:text-slate-200'
+                      ? 'border-cyan-500 bg-cyan-50 dark:bg-cyan-500/20 text-cyan-800 dark:text-cyan-200'
+                      : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0b0d10] text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                   }`}
-                  title="Toggle Gemini AI squares, circles, and flow arrows on canvas"
+                  title="Toggle AI pinpoint markers and flow arrows on canvas"
                 >
                   <Brain className="h-3.5 w-3.5" />
                   <span>AI Overlay</span>
@@ -1965,9 +2011,9 @@ export default function App() {
             </div>
 
             {/* Contextual Tool Guidance / Live Readout */}
-            <div className="flex items-center gap-3 font-mono text-[11px] text-slate-400">
+            <div className="flex items-center gap-3 font-mono text-[11px] text-slate-500 dark:text-slate-400">
               {toolMode === 'qca' && activeRun ? (
-                <span className="font-sans font-medium text-cyan-300">
+                <span className="font-sans font-medium text-cyan-700 dark:text-cyan-300">
                   {qcaStep1 && qcaStep1.runId === activeRun.id
                     ? `QCA Step 2/2: Drag narrowest lumen (MLD) · RVD=${qcaStep1.rvdMm.toFixed(2)} ${activeRun.imagerPixelSpacing ? 'mm' : 'px'} (Esc cancels)`
                     : 'QCA Step 1/2: Drag across normal Reference Vessel Diameter (RVD)'}
@@ -1986,22 +2032,24 @@ export default function App() {
 
         {/* Notice Banner (if ignored non-DICOM files or decode warning) */}
         {loadNotice && (
-          <div className="flex items-center justify-between border-b border-slate-800 bg-[#151b24] px-4 py-1.5 text-xs text-slate-300">
+          <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-[#151b24] px-4 py-1.5 text-xs text-slate-700 dark:text-slate-300">
             <span>{loadNotice}</span>
             <button
               type="button"
               onClick={() => setLoadNotice(null)}
-              className="rounded p-0.5 text-slate-400 hover:text-slate-100"
+              className="rounded p-0.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
             >
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
         )}
 
-        {/* PURE BLACK DIAGNOSTIC VIEWPORT (#000000) */}
+        {/* DIAGNOSTIC VIEWPORT STAGE (pure black when active run displays radiographs; theme-aware when empty) */}
         <div
           ref={viewportWrapRef}
-          className="relative flex-1 overflow-hidden bg-black"
+          className={`relative flex-1 overflow-hidden ${
+            activeRun ? 'bg-black' : 'bg-slate-100 dark:bg-black'
+          }`}
         >
           <canvas
             ref={canvasRef}
@@ -2011,20 +2059,22 @@ export default function App() {
             onPointerUp={handlePointerUp}
             onWheel={handleWheel}
             onDoubleClick={handleResetView}
-            className={`block h-full w-full ${activeRun ? canvasCursorClass : 'cursor-default'}`}
+            className={`block h-full w-full ${activeRun ? canvasCursorClass : 'cursor-default'} ${
+              !activeRun ? 'opacity-0' : 'opacity-100'
+            }`}
           />
 
           {/* Empty State when no DICOM study is loaded */}
           {!activeRun && !isScanning && (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-8">
-              <div className="pointer-events-auto max-w-lg rounded-lg border border-slate-800/90 bg-[#11151c]/95 p-7 text-center shadow-2xl">
-                <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-lg border border-cyan-500/30 bg-cyan-500/10 text-cyan-400">
+              <div className="pointer-events-auto max-w-lg rounded-lg border border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#11151c]/95 p-7 text-center shadow-xl dark:shadow-2xl">
+                <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-lg border border-cyan-500/30 bg-cyan-50 dark:bg-cyan-500/10 text-cyan-600 dark:text-cyan-400">
                   <Upload className="h-6 w-6" />
                 </div>
-                <h1 className="text-lg font-semibold text-slate-100">
+                <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
                   Cardiac Angiography &amp; DICOM PACS Workstation
                 </h1>
-                <p className="mt-2 text-xs leading-relaxed text-slate-400">
+                <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
                   Load a hospital DICOM CD or patient study folder directly in
                   your browser. All parsing, 15/30 fps cine playback, DSA vessel
                   enhancement, QCA stenosis analysis, and MP4 export run 100%
@@ -2043,13 +2093,13 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => filesInputRef.current?.click()}
-                    className="flex items-center gap-2 rounded-md border border-slate-700 bg-[#0b0d10] px-4 py-2 text-xs font-medium text-slate-200 hover:border-slate-500"
+                    className="flex items-center gap-2 rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0b0d10] px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-slate-400 dark:hover:border-slate-500"
                   >
                     Select DICOM Files
                   </button>
                 </div>
 
-                <div className="mt-6 grid grid-cols-2 gap-x-4 gap-y-1.5 border-t border-slate-800 pt-4 text-left font-mono text-[11px] text-slate-400">
+                <div className="mt-6 grid grid-cols-2 gap-x-4 gap-y-1.5 border-t border-slate-200 dark:border-slate-800 pt-4 text-left font-mono text-[11px] text-slate-600 dark:text-slate-400">
                   <div>XA / StentBoost / Fluoro</div>
                   <div>Space · Play / Pause</div>
                   <div>CT / MR / CR / DX / US / ECG</div>
@@ -2065,7 +2115,7 @@ export default function App() {
 
           {/* Per-run decode error notice */}
           {activeRun?.decodeError && (
-            <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-md border border-rose-500/40 bg-[#11151c]/95 px-4 py-3 text-xs text-rose-300">
+            <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-md border border-rose-400 dark:border-rose-500/40 bg-white/95 dark:bg-[#11151c]/95 px-4 py-3 text-xs text-rose-700 dark:text-rose-300 shadow-lg">
               Decode notice for Run #{activeRun.seriesNumber}:{' '}
               {activeRun.decodeError}
             </div>
@@ -2073,13 +2123,13 @@ export default function App() {
 
           {/* Drag-and-Drop Overlay */}
           {isDraggingOver && (
-            <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center border-2 border-dashed border-cyan-400 bg-cyan-950/40 backdrop-blur-[1px]">
-              <div className="rounded-lg border border-cyan-500/50 bg-[#0b0d10]/90 px-6 py-4 text-center">
-                <FolderOpen className="mx-auto mb-2 h-7 w-7 text-cyan-400" />
-                <div className="text-sm font-semibold text-slate-100">
+            <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center border-2 border-dashed border-cyan-500 dark:border-cyan-400 bg-cyan-50/75 dark:bg-cyan-950/40 backdrop-blur-[1px]">
+              <div className="rounded-lg border border-cyan-500/50 bg-white/95 dark:bg-[#0b0d10]/90 px-6 py-4 text-center shadow-lg">
+                <FolderOpen className="mx-auto mb-2 h-7 w-7 text-cyan-600 dark:text-cyan-400" />
+                <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   Drop Hospital DICOM Folder or Files
                 </div>
-                <div className="mt-0.5 text-xs text-slate-400">
+                <div className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
                   Subfolders scanned recursively · Non-DICOM files ignored
                 </div>
               </div>
@@ -2088,19 +2138,19 @@ export default function App() {
 
           {/* Floating GIF Progress Bar (when exporting GIF) */}
           {exportProgress.active && exportProgress.mode === 'gif' && (
-            <div className="absolute bottom-4 right-4 z-30 w-72 rounded-md border border-cyan-500/40 bg-[#11151c]/95 p-3 shadow-xl">
+            <div className="absolute bottom-4 right-4 z-30 w-72 rounded-md border border-cyan-500/40 bg-white/95 dark:bg-[#11151c]/95 p-3 shadow-xl">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-mono text-cyan-300">
+                <span className="font-mono text-cyan-700 dark:text-cyan-300">
                   {exportProgress.statusText}
                 </span>
                 <button
                   onClick={handleCancelExport}
-                  className="text-[11px] font-medium text-rose-400 hover:text-rose-300"
+                  className="text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:underline"
                 >
                   Cancel
                 </button>
               </div>
-              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded bg-slate-800">
+              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded bg-slate-200 dark:bg-slate-800">
                 <div
                   className="h-full bg-cyan-500 transition-all"
                   style={{ width: `${exportProgress.percent}%` }}
@@ -2111,14 +2161,14 @@ export default function App() {
         </div>
 
         {/* BOTTOM TRANSPORT BAR */}
-        <footer className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-800/80 bg-[#131820] px-4 py-2">
+        <footer className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-200 dark:border-slate-800/80 bg-white dark:bg-[#131820] px-4 py-2">
           {/* Transport Buttons */}
           <div className="flex items-center gap-1">
             <button
               type="button"
               disabled={filteredRuns.length <= 1}
               onClick={() => stepRun(-1)}
-              className="flex items-center gap-1 rounded border border-slate-800 bg-[#0b0d10] px-2 py-1 text-xs text-slate-300 hover:border-slate-600 disabled:opacity-40"
+              className="flex items-center gap-1 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0b0d10] px-2 py-1 text-xs text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600 disabled:opacity-40"
               title="Previous Run (ArrowUp)"
             >
               <SkipBack className="h-3.5 w-3.5" />
@@ -2129,7 +2179,7 @@ export default function App() {
               type="button"
               disabled={!activeRun || activeRun.numFrames <= 1}
               onClick={() => stepFrame(-1)}
-              className="rounded border border-slate-800 bg-[#0b0d10] p-1.5 text-slate-300 hover:border-slate-600 disabled:opacity-40"
+              className="rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0b0d10] p-1.5 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600 disabled:opacity-40"
               title="Previous Frame (ArrowLeft)"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
@@ -2159,7 +2209,7 @@ export default function App() {
               type="button"
               disabled={!activeRun || activeRun.numFrames <= 1}
               onClick={() => stepFrame(1)}
-              className="rounded border border-slate-800 bg-[#0b0d10] p-1.5 text-slate-300 hover:border-slate-600 disabled:opacity-40"
+              className="rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0b0d10] p-1.5 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600 disabled:opacity-40"
               title="Next Frame (ArrowRight)"
             >
               <ChevronRight className="h-3.5 w-3.5" />
@@ -2169,7 +2219,7 @@ export default function App() {
               type="button"
               disabled={filteredRuns.length <= 1}
               onClick={() => stepRun(1)}
-              className="flex items-center gap-1 rounded border border-slate-800 bg-[#0b0d10] px-2 py-1 text-xs text-slate-300 hover:border-slate-600 disabled:opacity-40"
+              className="flex items-center gap-1 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0b0d10] px-2 py-1 text-xs text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600 disabled:opacity-40"
               title="Next Run (ArrowDown)"
             >
               <span className="hidden sm:inline">Next Run</span>
@@ -2179,7 +2229,7 @@ export default function App() {
 
           {/* Interactive Scrubber Slider + Frame Badge */}
           <div className="flex min-w-[200px] flex-1 items-center gap-3 px-2">
-            <span className="w-20 shrink-0 text-right font-mono text-xs font-semibold text-cyan-300">
+            <span className="w-20 shrink-0 text-right font-mono text-xs font-semibold text-cyan-700 dark:text-cyan-300">
               {activeRun ? `${frameIndex + 1} / ${activeRun.numFrames}` : '0 / 0'}
             </span>
             <input
@@ -2204,8 +2254,8 @@ export default function App() {
               onClick={() => setPlayAllRuns((v) => !v)}
               className={`flex items-center gap-1.5 whitespace-nowrap rounded border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-40 ${
                 playAllRuns
-                  ? 'border-cyan-500 bg-cyan-500/20 text-cyan-200'
-                  : 'border-slate-800 bg-[#0b0d10] text-slate-300 hover:border-slate-600'
+                  ? 'border-cyan-500 bg-cyan-50 dark:bg-cyan-500/20 text-cyan-800 dark:text-cyan-200'
+                  : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0b0d10] text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
               }`}
               title="Continuously advance through all runs during cine playback"
             >
@@ -2213,7 +2263,7 @@ export default function App() {
               <span>Play All Runs</span>
             </button>
 
-            <div className="flex items-center gap-0.5 rounded border border-slate-800 bg-[#0b0d10] p-0.5">
+            <div className="flex items-center gap-0.5 rounded border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-[#0b0d10] p-0.5">
               {SPEED_OPTIONS.map((spd) => (
                 <button
                   key={spd}
@@ -2221,8 +2271,8 @@ export default function App() {
                   onClick={() => setSpeedMultiplier(spd)}
                   className={`rounded px-1.5 py-0.5 font-mono text-[11px] font-medium transition-colors ${
                     speedMultiplier === spd
-                      ? 'bg-slate-700 text-cyan-300'
-                      : 'text-slate-400 hover:text-slate-200'
+                      ? 'bg-white dark:bg-slate-700 text-cyan-700 dark:text-cyan-300 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                   }`}
                 >
                   {spd.toFixed(spd === 1 || spd === 2 ? 1 : 2).replace(/\.00$/, '.0')}×
