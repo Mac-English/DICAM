@@ -208,3 +208,73 @@ export interface ExportProgressState {
   percent: number;
   statusText: string;
 }
+
+export type AiFindingCategory =
+  | 'Blockage'
+  | 'Stent'
+  | 'Suspicious'
+  | 'Normal'
+  | 'BloodFlow'
+  | 'Catheter'
+  | 'Calcification'
+  | string;
+
+export interface AiFlowVector {
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  label: string;
+  status: 'Normal' | 'Delayed' | 'Blocked';
+  frameIndex?: number;
+}
+
+export interface AiLocalizedFinding {
+  id: string;
+  indexNumber: number;
+  frameIndex?: number;
+  category: AiFindingCategory;
+  shape: 'box' | 'circle';
+  status: 'Abnormal' | 'Suspicious' | 'Stent' | 'Normal' | string;
+  vesselOrRegion: string;
+  label: string;
+  description: string;
+  estimatedSeverityPct: number;
+  confidence: string;
+  point: {
+    x: number;
+    y: number;
+  };
+  box: {
+    ymin: number;
+    xmin: number;
+    ymax: number;
+    xmax: number;
+  };
+}
+
+export interface AiRunAnalysis {
+  runId: string;
+  mode: 'cine_flow' | 'current_frame' | 'all_frames' | 'full_report';
+  overallStatus: string;
+  headline: string;
+  bloodFlowAssessment: {
+    timiFlowGrade: string;
+    flowSummary: string;
+    flowVectors: AiFlowVector[];
+  };
+  stentAssessment: {
+    stentDetected: boolean;
+    stentSummary: string;
+  };
+  findings: AiLocalizedFinding[];
+  clinicalReportSummary: {
+    keyFindings: string[];
+    recommendations: string[];
+  };
+  analyzedAt: string;
+  modelUsed: string;
+  analyzedFrameCount?: number;
+  totalFrameCount?: number;
+}
+

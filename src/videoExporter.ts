@@ -3,6 +3,7 @@ import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
 import {
   buildRenderedFrameCanvas,
   computeImageTransform,
+  drawAiAnalysisOverlay,
   drawAnnotations,
   drawHospitalHud,
 } from './canvasRenderer';
@@ -14,6 +15,7 @@ import {
   inferCoronaryTerritory,
 } from './qcaTools';
 import type {
+  AiRunAnalysis,
   DicomRun,
   QcaMeasurement,
   RulerMeasurement,
@@ -37,7 +39,12 @@ export async function saveFramePng(
   frameIndex: number,
   viewport: ViewportState,
   rulers: RulerMeasurement[],
-  qcaList: QcaMeasurement[]
+  qcaList: QcaMeasurement[],
+  aiOverlay?: {
+    analysis: AiRunAnalysis;
+    selectedFindingId: string | null;
+    showFlowVectors: boolean;
+  } | null
 ): Promise<void> {
   const frame = run.decodedFrames[frameIndex];
   if (!frame) return;
@@ -87,6 +94,18 @@ export async function saveFramePng(
   );
 
   drawAnnotations(ctx, run, transform, rulers, qcaList, null);
+  if (aiOverlay) {
+    drawAiAnalysisOverlay(
+      ctx,
+      frame.width,
+      frame.height,
+      transform,
+      aiOverlay.analysis,
+      aiOverlay.selectedFindingId,
+      aiOverlay.showFlowVectors,
+      frameIndex
+    );
+  }
   if (viewport.hudVisible) {
     drawHospitalHud(ctx, size, size, run, frameIndex, { ...viewport, zoom: 1.0 }, transform);
   }

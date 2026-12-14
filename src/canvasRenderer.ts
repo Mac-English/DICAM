@@ -6,6 +6,8 @@ import {
   measureDistanceMm,
 } from './qcaTools';
 import type {
+  AiLocalizedFinding,
+  AiRunAnalysis,
   DecodedFrame,
   DicomRun,
   Point2D,
@@ -646,6 +648,294 @@ export function drawHospitalHud(
   ctx.restore();
 }
 
+function getAiFindingColor(f: AiLocalizedFinding): string {
+  const cat = f.category.toLowerCase();
+  const st = f.status.toLowerCase();
+  if (cat.includes('blockage') || st === 'abnormal') return '#f43f5e'; // rose-500
+  if (cat.includes('stent') || st === 'stent') return '#f59e0b'; // amber-500
+  if (cat.includes('suspicious') || st === 'suspicious') return '#fb923c'; // orange-400
+  if (cat.includes('normal') || st === 'normal') return '#10b981'; // emerald-500
+  if (cat.includes('calcification')) return '#a78bfa'; // violet-400
+  return '#38bdf8'; // sky-400
+}
+
+export function drawAiAnalysisOverlay(
+  ctx: CanvasRenderingContext2D,
+  imgW: number,
+  imgH: number,
+  transform: ImageTransform,
+  analysis: AiRunAnalysis,
+  selectedFindingId: string | null,
+  showFlowVectors: boolean,
+  currentFrameIndex?: number,
+  timeMs: number = performance.now()
+): void {
+  const normToScreen = (nx: number, ny: number): Point2D =>
+    imageToScreenPoint(
+      {
+        x: (nx / 1000) * imgW,
+        y: (ny / 1000) * imgH,
+      },
+      transform
+    );
+
+  const isFrameScoped = analysis.mode === 'all_frames';
+  const matchesFrame = (itemFrame?: number): boolean => {
+    if (!isFrameScoped || currentFrameIndex === undefined || itemFrame === undefined) {
+      return true;
+    }
+    return Math.abs(itemFrame - currentFrameIndex) <= 1;
+  };
+
+  // 1. Draw animated directional Blood Flow vectors
+  if (showFlowVectors && analysis.bloodFlowAssessment.flowVectors.length > 0) {
+    const visibleVectors = analysis.bloodFlowAssessment.flowVectors.filter((v) =>
+      matchesFrame(v.frameIndex)
+    );
+    for (let vi = 0; vi < visibleVectors.length; vi++) {
+      const vec = visibleVectors[vi];
+      const p1 = normToScreen(vec.fromX, vec.fromY);
+      const p2 = normToScreen(vec.toX, vec.toY);
+      const color =
+        vec.status === 'Blocked'
+          ? '#f43f5e'
+          : vec.status === 'Delayed'
+            ? '#f59e0b'
+            : '#22d3ee';
+
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = 2;
+
+      // Flowing animated dash offset along blood direction
+      const dashSpeed =
+        vec.status === 'Blocked' ? 0.01 : vec.status === 'Delayed' ? 0.022 : 0.045;
+      ctx.setLineDash([7, 5]);
+      ctx.lineDashOffset = -((timeMs * dashSpeed) % 12);
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
+
+      // Animated traveling blood-flow contrast bead
+      ctx.setLineDash([]);
+      const rawPhase = (timeMs * (vec.status === 'Delayed' ? 0.00045 : 0.00085) + vi * 0.27) % 1;
+      const t = vec.status === 'Blocked' ? Math.min(0.62, rawPhase * 0.72) : rawPhase;
+      const bx = p1.x + (p2.x - p1.x) * t;
+      const by = p1.y + (p2.y - p1.y) * t;
+
+      ctx.fillStyle = `${color}55`;
+      ctx.beginPath();
+      ctx.arc(bx, by, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(bx, by, 2.7, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Crisp arrowhead at vessel downstream end
+      const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+      const headLen = 9;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(p2.x, p2.y);
+      ctx.lineTo(
+        p2.x - headLen * Math.cos(angle - Math.PI / 6),
+        p2.y - headLen * Math.sin(angle - Math.PI / 6)
+      );
+      ctx.lineTo(
+        p2.x - headLen * Math.cos(angle + Math.PI / 6),
+        p2.y - headLen * Math.sin(angle + Math.PI / 6)
+      );
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
+      const midX = (p1.x + p2.x) / 2;
+      const midY = (p1.y + p2.y) / 2;
+      if (vec.label && visibleVectors.length <= 4) {
+        drawScrimmedLabel(
+          ctx,
+          `FLOW (${vec.status}): ${vec.label}`,
+          midX + 8,
+          midY - 8,
+          color,
+          color
+        );
+      }
+    }
+  }
+
+  // 2. Filter findings to active frame window (when in all_frames mode)
+  const visibleFindings = analysis.findings.filter(
+    (f) => selectedFindingId === f.id || matchesFrame(f.frameIndex)
+  );
+  const showAllTextCallouts = visibleFindings.length <= 4;
+
+  // 3. Draw pinpoint precision reticles, tight stent boxes, motion graphics, & numbered pins (1, 2, 3...)
+  for (let i = 0; i < visibleFindings.length; i++) {
+    const f = visibleFindings[i];
+    const color = getAiFindingColor(f);
+    const isSelected = selectedFindingId === f.id;
+    const pinNumber = f.indexNumber || i + 1;
+
+    const normPx =
+      f.point && typeof f.point.x === 'number'
+        ? f.point.x
+        : (f.box.xmin + f.box.xmax) / 2;
+    const normPy =
+      f.point && typeof f.point.y === 'number'
+        ? f.point.y
+        : (f.box.ymin + f.box.ymax) / 2;
+    const pt = normToScreen(normPx, normPy);
+
+    ctx.save();
+
+    if (f.shape === 'box') {
+      // Tight colored bounding square (for stents / localized calcifications)
+      // Clamp oversized boxes so they stay tightly focused around the pinpoint
+      const clampedXmin = Math.max(f.box.xmin, normPx - 65);
+      const clampedXmax = Math.min(f.box.xmax, normPx + 65);
+      const clampedYmin = Math.max(f.box.ymin, normPy - 65);
+      const clampedYmax = Math.min(f.box.ymax, normPy + 65);
+      const tlRaw = normToScreen(clampedXmin, clampedYmin);
+      const brRaw = normToScreen(clampedXmax, clampedYmax);
+      const w = Math.max(20, brRaw.x - tlRaw.x);
+      const h = Math.max(20, brRaw.y - tlRaw.y);
+      const bx = pt.x - w / 2;
+      const by = pt.y - h / 2;
+
+      const pulse = 0.75 + 0.25 * Math.sin(timeMs * 0.005 + pinNumber);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = isSelected ? 2.4 : 1.6;
+      ctx.fillStyle = isSelected ? `${color}28` : `${color}12`;
+      ctx.fillRect(bx, by, w, h);
+      ctx.strokeRect(bx, by, w, h);
+
+      // Animated corner brackets
+      const tick = Math.min(10, w * 0.28, h * 0.28) * (0.9 + 0.15 * pulse);
+      ctx.lineWidth = isSelected ? 3.2 : 2.4;
+      ctx.beginPath();
+      ctx.moveTo(bx, by + tick);
+      ctx.lineTo(bx, by);
+      ctx.lineTo(bx + tick, by);
+      ctx.moveTo(bx + w - tick, by);
+      ctx.lineTo(bx + w, by);
+      ctx.lineTo(bx + w, by + tick);
+      ctx.moveTo(bx + w, by + h - tick);
+      ctx.lineTo(bx + w, by + h);
+      ctx.lineTo(bx + w - tick, by + h);
+      ctx.moveTo(bx + tick, by + h);
+      ctx.lineTo(bx, by + h);
+      ctx.lineTo(bx, by + h - tick);
+      ctx.stroke();
+    }
+
+    // Exact pinpoint core dot + micro-crosshair (NEVER large confusing circles)
+    const rot = (timeMs * 0.0016 + pinNumber * 0.7) % (Math.PI * 2);
+    const pulseOffset = Math.sin(timeMs * 0.0065 + pinNumber) * 1.4;
+    const reticleR = (isSelected ? 15 : 10.5) + pulseOffset;
+
+    if (isSelected) {
+      // Subtle focused outer pulse ring only when clicked/selected
+      const outerR = 20 + Math.sin(timeMs * 0.008) * 3;
+      ctx.strokeStyle = `${color}88`;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, outerR, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Rotating 4-arc precision target reticle
+    ctx.strokeStyle = color;
+    ctx.lineWidth = isSelected ? 2.2 : 1.7;
+    for (let q = 0; q < 4; q++) {
+      const aStart = rot + q * (Math.PI / 2) + 0.22;
+      const aEnd = rot + (q + 1) * (Math.PI / 2) - 0.22;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, reticleR, aStart, aEnd);
+      ctx.stroke();
+    }
+
+    // 4 tiny precision crosshair ticks pointing inward to the exact spot
+    ctx.strokeStyle = '#ffffffcc';
+    ctx.lineWidth = 1.1;
+    const tickIn = 4.5;
+    const tickOut = reticleR - 1.5;
+    if (tickOut > tickIn) {
+      ctx.beginPath();
+      ctx.moveTo(pt.x - tickOut, pt.y);
+      ctx.lineTo(pt.x - tickIn, pt.y);
+      ctx.moveTo(pt.x + tickIn, pt.y);
+      ctx.lineTo(pt.x + tickOut, pt.y);
+      ctx.moveTo(pt.x, pt.y - tickOut);
+      ctx.lineTo(pt.x, pt.y - tickIn);
+      ctx.moveTo(pt.x, pt.y + tickIn);
+      ctx.lineTo(pt.x, pt.y + tickOut);
+      ctx.stroke();
+    }
+
+    // Exact center pinpoint dot with dark contrast rim
+    ctx.fillStyle = '#070a0f';
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, 4.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Leader line + Numbered Color-Coded Pin Badge (1, 2, 3...)
+    const badgeX = pt.x + (isSelected ? 21 : 17);
+    const badgeY = pt.y - (isSelected ? 21 : 17);
+    const badgeR = isSelected ? 10.5 : 9;
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(pt.x + 7, pt.y - 7);
+    ctx.lineTo(badgeX - 5, badgeY + 5);
+    ctx.stroke();
+
+    ctx.fillStyle = '#070a0f';
+    ctx.beginPath();
+    ctx.arc(badgeX, badgeY, badgeR + 1.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(badgeX, badgeY, badgeR, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `700 ${isSelected ? 11 : 10}px "IBM Plex Mono", monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(pinNumber), badgeX, badgeY + 0.5);
+
+    ctx.restore();
+
+    if (isSelected || showAllTextCallouts) {
+      const pctSuffix =
+        f.estimatedSeverityPct > 0
+          ? ` (~${Math.round(f.estimatedSeverityPct)}%)`
+          : '';
+      const labelText = `#${pinNumber} ${f.category.toUpperCase()}: ${f.label}${pctSuffix}`;
+      drawScrimmedLabel(
+        ctx,
+        labelText,
+        badgeX + badgeR + 6,
+        badgeY,
+        '#f8fafc',
+        color
+      );
+    }
+  }
+}
+
 export function renderViewportScene(
   canvas: HTMLCanvasElement,
   run: DicomRun | null,
@@ -654,7 +944,13 @@ export function renderViewportScene(
   viewport: ViewportState,
   rulers: RulerMeasurement[],
   qcaList: QcaMeasurement[],
-  activeDraft: ActiveDraftOverlay | null
+  activeDraft: ActiveDraftOverlay | null,
+  aiOverlay?: {
+    analysis: AiRunAnalysis;
+    selectedFindingId: string | null;
+    showFlowVectors: boolean;
+    timeMs?: number;
+  } | null
 ): ImageTransform | null {
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
@@ -705,6 +1001,20 @@ export function renderViewportScene(
   );
 
   drawAnnotations(ctx, run, transform, rulers, qcaList, activeDraft);
+
+  if (aiOverlay) {
+    drawAiAnalysisOverlay(
+      ctx,
+      frame.width,
+      frame.height,
+      transform,
+      aiOverlay.analysis,
+      aiOverlay.selectedFindingId,
+      aiOverlay.showFlowVectors,
+      frameIndex,
+      aiOverlay.timeMs ?? performance.now()
+    );
+  }
 
   if (viewport.hudVisible) {
     drawHospitalHud(ctx, cssW, cssH, run, frameIndex, viewport, transform);

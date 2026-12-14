@@ -7,6 +7,7 @@ import React, {
 } from 'react';
 import {
   Activity,
+  Brain,
   Camera,
   ChevronLeft,
   ChevronRight,
@@ -22,6 +23,9 @@ import {
   ImageDown,
   Layers,
   Maximize2,
+  Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pause,
   Play,
   RotateCcw,
@@ -35,6 +39,10 @@ import {
   X,
 } from 'lucide-react';
 import {
+  runGeminiAllFramesAnalysis,
+  runGeminiAngiographyAnalysis,
+} from './aiAnalyzer';
+import {
   ActiveDraftOverlay,
   clearFrameRenderCache,
   computeImageTransform,
@@ -42,6 +50,10 @@ import {
   renderViewportScene,
   screenToImagePoint,
 } from './canvasRenderer';
+import {
+  AiAnalysisPanel,
+  AiBigScreenModal,
+} from './components/AiAnalysisPanel';
 import {
   AllRunsGridModal,
   QcaConfirmModal,
@@ -64,6 +76,7 @@ import {
   saveAllQcaFindings,
 } from './qcaTools';
 import type {
+  AiRunAnalysis,
   CoronaryVessel,
   DicomPatientInfo,
   DicomRun,
@@ -173,6 +186,30 @@ export default function App() {
     statusText: '',
   });
   const exportAbortRef = useRef<AbortController | null>(null);
+
+  // Gemini AI Angiography & Flow Analysis State
+  const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
+  const [aiAnalysesByRun, setAiAnalysesByRun] = useState<
+    Record<string, AiRunAnalysis>
+  >({});
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiAllFramesProgress, setAiAllFramesProgress] = useState<{
+    active: boolean;
+    done: number;
+    total: number;
+  } | null>(null);
+  const aiAbortRef = useRef<AbortController | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiOverlayVisible, setAiOverlayVisible] = useState(true);
+  const [showFlowVectors, setShowFlowVectors] = useState(true);
+  const [selectedAiFindingId, setSelectedAiFindingId] = useState<string | null>(
+    null
+  );
+  const [showAiBigScreen, setShowAiBigScreen] = useState(false);
+
+  // Collapsible Layout Panels (Left Series Sidebar & Upper 3-Line Menu Toolbar)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [toolbarCollapsed, setToolbarCollapsed] = useState(false);
 
   // Refs for Canvas, Inputs, Playback & Pointer Dragging
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -452,52 +489,88 @@ export default function App() {
     return () => ro.disconnect();
   }, []);
 
-  // Render scene onto HTML5 Canvas whenever state updates
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+  // Render scene helper (used both by state updates and 60fps AI motion-graphics loop)
+  const drawMainCanvas = useCallback(
+    (timeMs: number = performance.now()) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
 
-    const frame = activeRun?.decodedFrames[frameIndex] ?? null;
-    const runRulers = activeRun
-      ? rulers.filter(
-          (r) => r.runId === activeRun.id && r.frameIndex === frameIndex
-        )
-      : [];
-    const runQca = activeRun
-      ? qcaFindings.filter((q) => q.runId === activeRun.id)
-      : [];
+      const frame = activeRun?.decodedFrames[frameIndex] ?? null;
+      const runRulers = activeRun
+        ? rulers.filter(
+            (r) => r.runId === activeRun.id && r.frameIndex === frameIndex
+          )
+        : [];
+      const runQca = activeRun
+        ? qcaFindings.filter((q) => q.runId === activeRun.id)
+        : [];
 
-    const draftToShow: ActiveDraftOverlay | null =
-      activeDraftOverlay ||
-      (qcaStep1 && activeRun && qcaStep1.runId === activeRun.id
-        ? {
-            kind: 'qca_rvd',
-            p1: qcaStep1.p1,
-            p2: qcaStep1.p2,
-          }
-        : null);
+      const draftToShow: ActiveDraftOverlay | null =
+        activeDraftOverlay ||
+        (qcaStep1 && activeRun && qcaStep1.runId === activeRun.id
+          ? {
+              kind: 'qca_rvd',
+              p1: qcaStep1.p1,
+              p2: qcaStep1.p2,
+            }
+          : null);
 
-    lastTransformRef.current = renderViewportScene(
-      canvas,
+      const activeAiAnalysis =
+        activeRun && aiOverlayVisible ? aiAnalysesByRun[activeRun.id] : undefined;
+
+      lastTransformRef.current = renderViewportScene(
+        canvas,
+        activeRun,
+        frame,
+        frameIndex,
+        viewport,
+        runRulers,
+        runQca,
+        draftToShow,
+        activeAiAnalysis
+          ? {
+              analysis: activeAiAnalysis,
+              selectedFindingId: selectedAiFindingId,
+              showFlowVectors,
+              timeMs,
+            }
+          : null
+      );
+    },
+    [
       activeRun,
-      frame,
       frameIndex,
       viewport,
-      runRulers,
-      runQca,
-      draftToShow
-    );
-  }, [
-    activeRun,
-    frameIndex,
-    frameTick,
-    canvasSizeTick,
-    viewport,
-    rulers,
-    qcaFindings,
-    activeDraftOverlay,
-    qcaStep1,
-  ]);
+      rulers,
+      qcaFindings,
+      activeDraftOverlay,
+      qcaStep1,
+      aiAnalysesByRun,
+      aiOverlayVisible,
+      selectedAiFindingId,
+      showFlowVectors,
+    ]
+  );
+
+  // Render scene onto HTML5 Canvas whenever state updates
+  useEffect(() => {
+    drawMainCanvas(performance.now());
+  }, [drawMainCanvas, frameTick, canvasSizeTick]);
+
+  // Smooth 60fps AI motion-graphics loop (reticles & moving blood flow beads) even while cine is paused
+  const hasVisibleAiOverlay = Boolean(
+    activeRun && aiOverlayVisible && aiAnalysesByRun[activeRun.id]
+  );
+  useEffect(() => {
+    if (!hasVisibleAiOverlay || showAiBigScreen) return;
+    let rafId = 0;
+    const animate = (now: number) => {
+      drawMainCanvas(now);
+      rafId = requestAnimationFrame(animate);
+    };
+    rafId = requestAnimationFrame(animate);
+    return () => cancelAnimationFrame(rafId);
+  }, [hasVisibleAiOverlay, showAiBigScreen, drawMainCanvas]);
 
   // Drift-compensated requestAnimationFrame Cine Engine
   useEffect(() => {
@@ -665,11 +738,18 @@ export default function App() {
         }
         setShowGridModal(false);
         setShowReportModal(false);
+        setShowAiBigScreen(false);
         if (!exportProgress.active) setShowVideoModal(false);
         return;
       }
 
-      if (showGridModal || showReportModal || showVideoModal || pendingQcaDraft) {
+      if (
+        showGridModal ||
+        showReportModal ||
+        showVideoModal ||
+        showAiBigScreen ||
+        pendingQcaDraft
+      ) {
         return;
       }
 
@@ -710,6 +790,7 @@ export default function App() {
     showGridModal,
     showReportModal,
     showVideoModal,
+    showAiBigScreen,
     pendingQcaDraft,
     qcaStep1,
     exportProgress.active,
@@ -999,6 +1080,91 @@ export default function App() {
     await ingestFiles(files);
   };
 
+  // Gemini AI Analysis Handler (supports single frame, key phases, continuous all-frames, and full report)
+  const handleRunAiAnalysis = async (
+    mode: 'cine_flow' | 'current_frame' | 'all_frames' | 'full_report'
+  ) => {
+    if (!activeRun || aiLoading) return;
+    aiAbortRef.current?.abort();
+    const ac = new AbortController();
+    aiAbortRef.current = ac;
+
+    setAiDrawerOpen(true);
+    setAiLoading(true);
+    setAiError(null);
+    setSelectedAiFindingId(null);
+
+    try {
+      if (mode === 'all_frames') {
+        const total = Math.max(1, activeRun.numFrames);
+        setAiAllFramesProgress({ active: true, done: 0, total });
+        const result = await runGeminiAllFramesAnalysis({
+          activeRun,
+          viewport,
+          allPatientRuns: patientRuns,
+          qcaFindings: studyFindings,
+          signal: ac.signal,
+          onProgress: (done, tot, partialAnalysis) => {
+            setAiAllFramesProgress({ active: true, done, total: tot });
+            setAiAnalysesByRun((prev) => ({
+              ...prev,
+              [activeRun.id]: partialAnalysis,
+            }));
+            setAiOverlayVisible(true);
+          },
+        });
+        setAiAnalysesByRun((prev) => ({
+          ...prev,
+          [activeRun.id]: result,
+        }));
+        setAiOverlayVisible(true);
+      } else {
+        setAiAllFramesProgress(null);
+        const result = await runGeminiAngiographyAnalysis({
+          mode,
+          activeRun,
+          currentFrameIndex: frameIndex,
+          viewport,
+          allPatientRuns: patientRuns,
+          qcaFindings: studyFindings,
+          signal: ac.signal,
+        });
+        setAiAnalysesByRun((prev) => ({
+          ...prev,
+          [activeRun.id]: result,
+        }));
+        setAiOverlayVisible(true);
+      }
+    } catch (err) {
+      if ((err as Error).name !== 'AbortError') {
+        setAiError(
+          err instanceof Error ? err.message : 'Failed to run Gemini analysis.'
+        );
+      }
+    } finally {
+      setAiLoading(false);
+      setAiAllFramesProgress(null);
+      if (aiAbortRef.current === ac) {
+        aiAbortRef.current = null;
+      }
+    }
+  };
+
+  const handleCancelAllFramesAi = () => {
+    aiAbortRef.current?.abort();
+  };
+
+  const handleJumpToAiFrame = useCallback(
+    (targetFrame: number) => {
+      if (!activeRun) return;
+      setIsPlaying(false);
+      setFrameIndex(
+        Math.max(0, Math.min(targetFrame, Math.max(0, activeRun.numFrames - 1)))
+      );
+    },
+    [activeRun]
+  );
+
   // Export Handlers
   const handleSaveFrame = async () => {
     if (!activeRun) return;
@@ -1006,7 +1172,23 @@ export default function App() {
       (r) => r.runId === activeRun.id && r.frameIndex === frameIndex
     );
     const runQca = qcaFindings.filter((q) => q.runId === activeRun.id);
-    await saveFramePng(activeRun, frameIndex, viewport, runRulers, runQca);
+    const activeAiAnalysis = aiOverlayVisible
+      ? aiAnalysesByRun[activeRun.id]
+      : undefined;
+    await saveFramePng(
+      activeRun,
+      frameIndex,
+      viewport,
+      runRulers,
+      runQca,
+      activeAiAnalysis
+        ? {
+            analysis: activeAiAnalysis,
+            selectedFindingId: selectedAiFindingId,
+            showFlowVectors,
+          }
+        : null
+    );
   };
 
   const handleExportGif = async () => {
@@ -1164,26 +1346,38 @@ export default function App() {
         }}
       />
 
-      {/* LEFT SIDEBAR (310px fixed) */}
-      <aside className="flex h-full w-[310px] shrink-0 flex-col border-r border-slate-800/80 bg-[#11151c]">
-        {/* Workstation Brand + Upload Actions */}
-        <div className="border-b border-slate-800/80 p-3.5">
-          <div className="mb-3 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Activity className="h-4 w-4 text-cyan-400" />
-              <span className="text-sm font-bold tracking-tight text-slate-100">
-                CardioPACS
-              </span>
+      {/* LEFT SIDEBAR (310px fixed, collapsible) */}
+      {!sidebarCollapsed && (
+        <aside className="flex h-full w-[310px] shrink-0 flex-col border-r border-slate-800/80 bg-[#11151c]">
+          {/* Workstation Brand + Minimize + Upload Actions */}
+          <div className="border-b border-slate-800/80 p-3.5">
+            <div className="mb-3 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Activity className="h-4 w-4 text-cyan-400" />
+                <span className="text-sm font-bold tracking-tight text-slate-100">
+                  CardioPACS
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => filesInputRef.current?.click()}
+                  className="text-[11px] font-medium text-slate-400 hover:text-cyan-300"
+                  title="Select individual DICOM files"
+                >
+                  Select Files
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSidebarCollapsed(true)}
+                  className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                  title="Minimize image series sidebar"
+                  aria-label="Minimize sidebar"
+                >
+                  <PanelLeftClose className="h-4 w-4" />
+                </button>
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={() => filesInputRef.current?.click()}
-              className="text-[11px] font-medium text-slate-400 hover:text-cyan-300"
-              title="Select individual DICOM files"
-            >
-              Select Files
-            </button>
-          </div>
 
           <button
             type="button"
@@ -1412,15 +1606,105 @@ export default function App() {
             </div>
           </div>
         )}
-      </aside>
+        </aside>
+      )}
 
       {/* MAIN DIAGNOSTIC WORKSPACE */}
       <main className="flex min-w-0 flex-1 flex-col bg-[#0b0d10]">
-        {/* 2-ROW TOP TOOLBAR (#131820) */}
-        <header className="shrink-0 border-b border-slate-800/80 bg-[#131820] px-3 py-2">
-          {/* Row 1: Primary Interaction Tools, W/L Presets & Reports/Exports */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5">
-            <div className="flex flex-wrap items-center gap-1.5">
+        {/* COMPACT TOP STRIP WITH 3-LINE MENU + COLLAPSIBLE PACS TOOLBAR (#131820) */}
+        <header className="shrink-0 border-b border-slate-800/80 bg-[#131820]">
+          {/* Always-visible minimal control bar */}
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5">
+            <div className="flex items-center gap-2 min-w-0">
+              {sidebarCollapsed && (
+                <button
+                  type="button"
+                  onClick={() => setSidebarCollapsed(false)}
+                  className="flex items-center gap-1.5 whitespace-nowrap rounded border border-slate-700 bg-[#0b0d10] px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-cyan-500 hover:text-cyan-300"
+                  title="Show left image series sidebar"
+                >
+                  <PanelLeftOpen className="h-3.5 w-3.5 text-cyan-400" />
+                  <span>Series ({patientRuns.length})</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setToolbarCollapsed((c) => !c)}
+                className={`flex items-center gap-1.5 whitespace-nowrap rounded border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  !toolbarCollapsed
+                    ? 'border-cyan-500/60 bg-cyan-500/10 text-cyan-200'
+                    : 'border-slate-700 bg-[#0b0d10] text-slate-200 hover:border-slate-500'
+                }`}
+                title={
+                  toolbarCollapsed
+                    ? 'Expand all PACS toolbar icons'
+                    : 'Minimize upper toolbar icons into 3-line menu'
+                }
+              >
+                <Menu className="h-3.5 w-3.5" />
+                <span>{toolbarCollapsed ? 'Tools Menu' : 'Hide Tools'}</span>
+              </button>
+
+              {activeRun && (
+                <span className="truncate font-mono text-[11px] text-slate-400">
+                  Run #{activeRun.seriesNumber} ·{' '}
+                  {formatCArmAngle(
+                    activeRun.primaryAngle,
+                    activeRun.secondaryAngle
+                  )}{' '}
+                  · {activeRun.numFrames} fr
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {sidebarCollapsed && !activeRun && (
+                <button
+                  type="button"
+                  onClick={() => folderInputRef.current?.click()}
+                  className="flex items-center gap-1.5 whitespace-nowrap rounded bg-cyan-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-cyan-500"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  <span>Open Folder</span>
+                </button>
+              )}
+
+              {activeRun && aiAnalysesByRun[activeRun.id] && (
+                <button
+                  type="button"
+                  onClick={() => setShowAiBigScreen(true)}
+                  className="flex items-center gap-1.5 whitespace-nowrap rounded border border-cyan-500/60 bg-cyan-500/15 px-2.5 py-1 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/25"
+                  title="Open AI Analysis Report in Big Screen"
+                >
+                  <Maximize2 className="h-3.5 w-3.5 text-cyan-400" />
+                  <span>Big Screen AI Report</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={!activeRun}
+                onClick={() => setAiDrawerOpen((o) => !o)}
+                className={`flex items-center gap-1.5 whitespace-nowrap rounded border px-2.5 py-1 text-xs font-semibold transition-colors disabled:opacity-40 ${
+                  aiDrawerOpen || (activeRun && aiAnalysesByRun[activeRun.id])
+                    ? 'border-cyan-500 bg-cyan-600 text-white hover:bg-cyan-500'
+                    : 'border-cyan-500/60 bg-cyan-950/40 text-cyan-300 hover:bg-cyan-500/20'
+                }`}
+                title="Open Gemini AI X-Ray & Blood Flow Inspector"
+              >
+                <Brain className="h-3.5 w-3.5" />
+                <span>AI Analyze</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Collapsible 2-Row PACS Icon Toolbar */}
+          {!toolbarCollapsed && (
+            <div className="border-t border-slate-800/70 px-3 py-2">
+              {/* Row 1: Primary Interaction Tools, W/L Presets & Reports/Exports */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
               {/* Left-Click Tool Modes */}
               <div className="flex items-center gap-1 rounded-md border border-slate-800 bg-[#0b0d10] p-0.5">
                 {(
@@ -1662,6 +1946,22 @@ export default function App() {
                 <RotateCcw className="h-3.5 w-3.5" />
                 <span>Reset View (R)</span>
               </button>
+
+              {activeRun && aiAnalysesByRun[activeRun.id] && (
+                <button
+                  type="button"
+                  onClick={() => setAiOverlayVisible((v) => !v)}
+                  className={`flex items-center gap-1 whitespace-nowrap rounded border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    aiOverlayVisible
+                      ? 'border-cyan-500 bg-cyan-500/20 text-cyan-200'
+                      : 'border-slate-800 bg-[#0b0d10] text-slate-400 hover:text-slate-200'
+                  }`}
+                  title="Toggle Gemini AI squares, circles, and flow arrows on canvas"
+                >
+                  <Brain className="h-3.5 w-3.5" />
+                  <span>AI Overlay</span>
+                </button>
+              )}
             </div>
 
             {/* Contextual Tool Guidance / Live Readout */}
@@ -1680,6 +1980,8 @@ export default function App() {
               ) : null}
             </div>
           </div>
+            </div>
+          )}
         </header>
 
         {/* Notice Banner (if ignored non-DICOM files or decode warning) */}
@@ -1930,6 +2232,48 @@ export default function App() {
           </div>
         </footer>
       </main>
+
+      {/* RIGHT COLLAPSIBLE AI INSPECTOR DRAWER */}
+      {aiDrawerOpen && (
+        <AiAnalysisPanel
+          activeRun={activeRun}
+          analysis={activeRun ? aiAnalysesByRun[activeRun.id] || null : null}
+          isLoading={aiLoading}
+          allFramesProgress={aiAllFramesProgress}
+          error={aiError}
+          aiOverlayVisible={aiOverlayVisible}
+          showFlowVectors={showFlowVectors}
+          selectedFindingId={selectedAiFindingId}
+          onToggleOverlay={() => setAiOverlayVisible((v) => !v)}
+          onToggleFlowVectors={() => setShowFlowVectors((v) => !v)}
+          onSelectFinding={setSelectedAiFindingId}
+          onJumpToFrame={handleJumpToAiFrame}
+          onRunAnalysis={handleRunAiAnalysis}
+          onCancelAllFrames={handleCancelAllFramesAi}
+          onOpenBigScreen={() => setShowAiBigScreen(true)}
+          onClose={() => setAiDrawerOpen(false)}
+        />
+      )}
+
+      {/* BIG SCREEN AI REPORT MODAL */}
+      {showAiBigScreen && activeRun && aiAnalysesByRun[activeRun.id] && (
+        <AiBigScreenModal
+          run={activeRun}
+          frameIndex={frameIndex}
+          viewport={viewport}
+          rulers={rulers}
+          qcaList={qcaFindings}
+          analysis={aiAnalysesByRun[activeRun.id]}
+          aiOverlayVisible={aiOverlayVisible}
+          showFlowVectors={showFlowVectors}
+          selectedFindingId={selectedAiFindingId}
+          onToggleOverlay={() => setAiOverlayVisible((v) => !v)}
+          onToggleFlowVectors={() => setShowFlowVectors((v) => !v)}
+          onSelectFinding={setSelectedAiFindingId}
+          onJumpToFrame={handleJumpToAiFrame}
+          onClose={() => setShowAiBigScreen(false)}
+        />
+      )}
 
       {/* MODALS */}
       {showGridModal && (
