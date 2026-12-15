@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
@@ -8,14 +9,34 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
+
+function resolvePort(): number {
+  const portFlagIdx = process.argv.indexOf('--port');
+  if (portFlagIdx !== -1 && process.argv[portFlagIdx + 1]) {
+    const parsed = Number(process.argv[portFlagIdx + 1]);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  if (!IS_PROD) {
+    const envPort = Number(process.env.PORT);
+    const nginxPort = Number(process.env.NGINX_PORT);
+    if (Number.isFinite(envPort) && envPort > 0 && envPort !== nginxPort) {
+      return envPort;
+    }
+    return Number(process.env.DEFAULT_APP_PORT) || 3000;
+  }
+  return Number(process.env.PORT) || 3000;
+}
+
+const PORT = resolvePort();
+
+type AiProviderId = 'gemini' | 'openai' | 'anthropic' | 'custom';
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
     throw new Error(
-      'GEMINI_API_KEY is not configured. Add it in Settings > Secrets to enable AI angiography analysis.'
+      'GEMINI_API_KEY is not configured in Settings > Secrets. Add it to enable Gemini AI analysis.'
     );
   }
   return new GoogleGenAI({
@@ -28,6 +49,82 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
+function getProviderCatalog() {
+  return [
+    {
+      id: 'gemini' as const,
+      label: 'Google Gemini',
+      model: 'gemini-4-hydrogen',
+      configured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      secretHint: 'GEMINI_API_KEY',
+    },
+    {
+      id: 'openai' as const,
+      label: 'ChatGPT (OpenAI)',
+      model: process.env.OPENAI_MODEL?.trim() || 'gpt-4o',
+      configured: Boolean(process.env.OPENAI_API_KEY?.trim()),
+      secretHint: 'OPENAI_API_KEY',
+    },
+    {
+      id: 'anthropic' as const,
+      label: 'Claude (Anthropic)',
+      model: process.env.ANTHROPIC_MODEL?.trim() || 'claude-sonnet-4-20250514',
+      configured: Boolean(process.env.ANTHROPIC_API_KEY?.trim()),
+      secretHint: 'ANTHROPIC_API_KEY',
+    },
+    {
+      id: 'custom' as const,
+      label: 'Custom AI (OpenAI-Compatible)',
+      model: process.env.CUSTOM_AI_MODEL?.trim() || 'custom-vision',
+      configured: Boolean(
+        process.env.CUSTOM_AI_API_KEY?.trim() &&
+          process.env.CUSTOM_AI_BASE_URL?.trim()
+      ),
+      secretHint: 'CUSTOM_AI_API_KEY & CUSTOM_AI_BASE_URL',
+    },
+  ];
+}
+
+function validateExternalEndpoint(rawUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new Error('CUSTOM_AI_BASE_URL must be a valid http or https URL.');
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('CUSTOM_AI_BASE_URL must use https: or http:.');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === '169.254.169.254' ||
+    host === 'metadata.google.internal' ||
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host.startsWith('10.') ||
+    host.startsWith('192.168.') ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+  ) {
+    throw new Error(
+      'CUSTOM_AI_BASE_URL cannot target private, loopback, or metadata addresses.'
+    );
+  }
+  return parsed.toString().replace(/\/+$/, '');
+}
+
+function extractJsonText(raw: string): string {
+  const trimmed = raw.trim();
+  const fenceMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (fenceMatch) return fenceMatch[1].trim();
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    return trimmed.slice(firstBrace, lastBrace + 1);
+  }
+  return trimmed;
+}
+
 interface IncomingFrame {
   label: string;
   mimeType: string;
@@ -35,6 +132,7 @@ interface IncomingFrame {
 }
 
 interface AnalyzeRequestBody {
+  provider?: AiProviderId;
   mode?: 'cine_flow' | 'current_frame' | 'all_frames' | 'full_report';
   frames?: IncomingFrame[];
   metadata?: {
@@ -67,7 +165,7 @@ const ANALYSIS_RESPONSE_SCHEMA = {
     headline: {
       type: Type.STRING,
       description:
-        'Concise 1-sentence clinical visual summary of what is happening in the X-ray / angiography run.',
+        'Concise, expert clinical summary of coronary/angiographic status, flow, and key focal findings.',
     },
     bloodFlowAssessment: {
       type: Type.OBJECT,
@@ -75,22 +173,32 @@ const ANALYSIS_RESPONSE_SCHEMA = {
         timiFlowGrade: {
           type: Type.STRING,
           description:
-            'Estimated contrast perfusion / TIMI flow visual grade (e.g. TIMI 3 Brisk Flow, TIMI 2 Delayed Flow, TIMI 0-1 Reduced/Absent Flow, or N/A for static non-contrast images).',
+            'Estimated contrast perfusion / TIMI flow grade (e.g. TIMI 3 Brisk Flow, TIMI 2 Delayed Flow, TIMI 0-1 Reduced/Absent Flow, or N/A for static non-contrast images).',
         },
         flowSummary: {
           type: Type.STRING,
           description:
-            'Detailed observation of contrast dye entry, vessel opacification, flow continuity, distal runoff, or washout delay.',
+            'Detailed clinical assessment of contrast dye entry, opacification velocity, luminal continuity, collateral filling, distal runoff, or washout delay.',
         },
         flowVectors: {
           type: Type.ARRAY,
           description:
-            'Directional blood flow arrows traced along visible opacified vessels in normalized 0-1000 image coordinates.',
+            'Curved directional blood/fluid flow paths traced along visible opacified vessels in normalized 0-1000 coordinates.',
           items: {
             type: Type.OBJECT,
             properties: {
               fromX: { type: Type.NUMBER },
               fromY: { type: Type.NUMBER },
+              ctrlX: {
+                type: Type.NUMBER,
+                description:
+                  'Quadratic curve midpoint X (0-1000) hugging the curved artery centerline between from and to.',
+              },
+              ctrlY: {
+                type: Type.NUMBER,
+                description:
+                  'Quadratic curve midpoint Y (0-1000) hugging the curved artery centerline between from and to.',
+              },
               toX: { type: Type.NUMBER },
               toY: { type: Type.NUMBER },
               label: { type: Type.STRING },
@@ -117,7 +225,7 @@ const ANALYSIS_RESPONSE_SCHEMA = {
         stentSummary: {
           type: Type.STRING,
           description:
-            'Visual assessment of any visible coronary stent mesh, radiopaque markers, strut expansion, or stent-like radiopacity.',
+            'Detailed assessment of any coronary stent mesh, radiopaque balloon/stent markers, strut expansion, edge restenosis, or absence of metallic hardware.',
         },
       },
       required: ['stentDetected', 'stentSummary'],
@@ -125,7 +233,7 @@ const ANALYSIS_RESPONSE_SCHEMA = {
     findings: {
       type: Type.ARRAY,
       description:
-        'Localized visual findings on the X-ray / angiogram with normalized 0-1000 coordinates so the workstation can draw colored squares or circles.',
+        'Precisely localized visual findings in normalized 0-1000 coordinates with comprehensive clinical explanation.',
       items: {
         type: Type.OBJECT,
         properties: {
@@ -138,7 +246,7 @@ const ANALYSIS_RESPONSE_SCHEMA = {
           shape: {
             type: Type.STRING,
             description:
-              'Preferred marker shape: box (colored square/rectangle, especially for Stent or region) or circle (for focal blockage, narrowing, or target point).',
+              'Preferred visual highlight shape: box (for Stent/Calcification) or circle (for focal blockage, narrowing, suspicious spot, or normal reference).',
           },
           status: {
             type: Type.STRING,
@@ -146,21 +254,18 @@ const ANALYSIS_RESPONSE_SCHEMA = {
           },
           vesselOrRegion: {
             type: Type.STRING,
-            description: 'Anatomical vessel or X-ray region name.',
+            description: 'Exact anatomical vessel segment or X-ray region name.',
           },
-          label: {
-            type: Type.STRING,
-            description: 'Short label to render beside the square or circle.',
-          },
+          label: { type: Type.STRING },
           description: {
             type: Type.STRING,
             description:
-              'Clear explanation of what is visibly happening at this exact point in the image.',
+              'Comprehensive interventional cardiology explanation of morphology, lumen caliber change, flow impact, and visual certainty at this pinpoint.',
           },
           estimatedSeverityPct: {
             type: Type.NUMBER,
             description:
-              'Estimated visual luminal narrowing % (0-100) if blockage/suspicious narrowing, otherwise 0.',
+              'Estimated visual diameter stenosis % (0-100) if narrowing/blockage, otherwise 0.',
           },
           confidence: {
             type: Type.STRING,
@@ -174,7 +279,7 @@ const ANALYSIS_RESPONSE_SCHEMA = {
           point: {
             type: Type.OBJECT,
             description:
-              'Exact focal pinpoint coordinate (x, y) in [0..1000] directly centered on the exact lesion, narrowing, stent strut, or target spot on the artery.',
+              'Exact focal pinpoint coordinate (x, y) in [0..1000] directly centered on the exact lesion, narrowing, stent strut, or vessel spot.',
             properties: {
               x: { type: Type.NUMBER },
               y: { type: Type.NUMBER },
@@ -184,7 +289,7 @@ const ANALYSIS_RESPONSE_SCHEMA = {
           box: {
             type: Type.OBJECT,
             description:
-              'Tight normalized bounding box in [0..1000] coordinates closely hugging ONLY the focal point or stent (typically 25-85 units wide, NEVER a giant region box).',
+              'Tight normalized bounding box in [0..1000] coordinates closely hugging ONLY the focal spot or stent (25-85 units wide, NEVER a giant region box).',
             properties: {
               ymin: { type: Type.NUMBER },
               xmin: { type: Type.NUMBER },
@@ -239,13 +344,116 @@ function clampCoord(val: unknown): number {
   return Math.max(0, Math.min(1000, n));
 }
 
+async function fetchWithRetry(
+  url: string,
+  init: RequestInit
+): Promise<globalThis.Response> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch(url, init);
+      if (
+        (res.status === 429 || res.status === 503 || res.status === 529) &&
+        attempt < 2
+      ) {
+        await new Promise((r) => setTimeout(r, 450 * Math.pow(2, attempt)));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastErr = err;
+      if (attempt === 2) throw err;
+      await new Promise((r) => setTimeout(r, 450 * Math.pow(2, attempt)));
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Upstream request failed.');
+}
+
+async function runGeminiProvider(
+  systemInstruction: string,
+  contextPrompt: string,
+  validFrames: IncomingFrame[],
+  mode: string
+): Promise<{ rawText: string; modelUsed: string }> {
+  const ai = getGeminiClient();
+  const parts: Array<
+    { text: string } | { inlineData: { mimeType: string; data: string } }
+  > = [{ text: contextPrompt }];
+
+  for (const frame of validFrames) {
+    parts.push({ text: `Frame: ${frame.label}` });
+    parts.push({
+      inlineData: {
+        mimeType: frame.mimeType,
+        data: frame.dataBase64,
+      },
+    });
+  }
+
+  const thinkingLevel =
+    mode === 'all_frames' ? ThinkingLevel.LOW : ThinkingLevel.MEDIUM;
+
+  let response;
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: { parts },
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: ANALYSIS_RESPONSE_SCHEMA,
+          thinkingConfig: {
+            thinkingLevel,
+          },
+        },
+      });
+      break;
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isRetryable =
+        msg.includes('429') ||
+        msg.includes('503') ||
+        msg.includes('RESOURCE_EXHAUSTED') ||
+        msg.includes('UNAVAILABLE');
+      if (!isRetryable || attempt === 2) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, 450 * Math.pow(2, attempt)));
+    }
+  }
+  if (!response) {
+    throw lastErr instanceof Error
+      ? lastErr
+      : new Error('Gemini request failed.');
+  }
+  return {
+    rawText: (response.text || '').trim(),
+    modelUsed: 'gemini-4-hydrogen',
+  };
+}
+
+// Standard Gemini AI backend integration
+
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '20mb' }));
+  app.use(express.json({ limit: '25mb' }));
+
+  app.get('/api/ai-providers', (_req: Request, res: Response) => {
+    res.json({ providers: getProviderCatalog() });
+  });
 
   app.post('/api/analyze-angiography', async (req: Request, res: Response) => {
     try {
       const body = (req.body || {}) as AnalyzeRequestBody;
+      const provider: AiProviderId =
+        body.provider === 'openai' ||
+        body.provider === 'anthropic' ||
+        body.provider === 'custom'
+          ? body.provider
+          : 'gemini';
       const mode = body.mode || 'cine_flow';
       const frames = Array.isArray(body.frames) ? body.frames : [];
       const meta = body.metadata || {};
@@ -280,18 +488,16 @@ async function startServer() {
         return;
       }
 
-      const ai = getGeminiClient();
-
       const systemInstruction = [
-        'You are an expert interventional cardiology & medical imaging visual assistant embedded inside a hospital DICOM PACS workstation.',
-        'Analyze the provided cardiac angiography / X-ray / StentBoost / ECG frames and study metadata.',
-        'Always provide honest, grounded visual observations only — clearly state uncertainty when image resolution, angle, or contrast opacification limits visibility.',
-        'PINPOINT PRECISION RULE: Every coordinate in `point` (x, y), `box` (ymin, xmin, ymax, xmax), and `flowVectors` (fromX, fromY, toX, toY) MUST use normalized 0 to 1000 image coordinates where (0,0) is top-left and (1000,1000) is bottom-right.',
-        'Place `point` (x, y) EXACTLY on the coronary vessel centerline where the blockage, narrowing, stent strut, suspicious spot, or normal reference point is located.',
-        'Keep `box` tightly focused around the exact finding (25-90 units wide/tall). NEVER draw huge vague boxes or large circles covering wide heart regions.',
-        'Use shape "box" (colored square) for stents or localized calcifications, and shape "circle" for focal blockages, narrowing, suspicious points, or normal vessel checkpoints.',
-        'Always report clearly for every numbered finding what is happening at that exact spot and whether it is a Blockage, Stent, Suspicious, or Normal finding, plus directional blood flow vectors.',
-        'Never invent findings not supported by the visual pixels or metadata.',
+        'You are a board-certified interventional cardiologist & quantitative coronary angiography (QCA) imaging specialist embedded inside a hospital DICOM PACS workstation.',
+        'Systematically inspect every visible coronary vessel segment (LMCA, prox/mid/distal LAD, Diagonal, LCx, OM, RCA, PDA/PLV), contrast fluid bolus progression, focal stenoses/occlusions, thrombus haziness, dissection planes, calcifications, guide catheters/wires, and deployed stents.',
+        'Always remain clinically honest and grounded exclusively in visible radiographic evidence — explicitly note when overlap, foreshortening, low contrast opacification, or C-arm projection limits assessment.',
+        'PINPOINT COORDINATE PRECISION: Every coordinate in `point` (x, y), `box` (ymin, xmin, ymax, xmax), and `flowVectors` (fromX, fromY, ctrlX, ctrlY, toX, toY) MUST use normalized 0 to 1000 image coordinates where (0,0) is top-left and (1000,1000) is bottom-right.',
+        'Place `point` (x, y) EXACTLY on the dark contrast-filled coronary lumen centerline at the exact stenosis/blockage nadir, stent segment center, suspicious haziness, or normal patent reference point.',
+        'Trace `flowVectors` smoothly along the curved artery anatomy by providing accurate `ctrlX, ctrlY` curve midpoints between `from` and `to` so fluid flow animation stays directly inside the vessel lumen.',
+        'Keep `box` tightly focused around ONLY the exact lesion or stent (25-85 units wide/tall). NEVER draw huge vague boxes.',
+        'Use shape "box" for stents/calcifications and shape "circle" for focal blockages, suspicious narrowing, or normal reference vessels.',
+        'Provide thorough, high-detail professional explanations in `description`, `flowSummary`, `stentSummary`, and `clinicalReportSummary`.',
       ].join(' ');
 
       const contextLines = [
@@ -315,73 +521,26 @@ async function startServer() {
       }
 
       contextLines.push(
-        `\nTask: Inspect the ${validFrames.length} attached frame(s) carefully. Highlight every significant point (blockages, stents, suspicious areas, normal reference vessels/flow, catheter tip if visible) with accurate 0-1000 coordinates, flow vectors, and a thorough report.`
+        `\nTask: Inspect the ${validFrames.length} attached high-resolution frame(s) carefully. Trace curved coronary blood/contrast flow vectors along visible arteries, and pinpoint every focal blockage, stent, suspicious segment, calcification, and normal patent landmark with exact 0-1000 coordinates and thorough interventional detail.`
       );
 
-      const parts: Array<
-        | { text: string }
-        | { inlineData: { mimeType: string; data: string } }
-      > = [{ text: contextLines.join('\n') }];
+      const contextPrompt = contextLines.join('\n');
 
-      for (const frame of validFrames) {
-        parts.push({ text: `Frame: ${frame.label}` });
-        parts.push({
-          inlineData: {
-            mimeType: frame.mimeType,
-            data: frame.dataBase64,
-          },
-        });
-      }
+      const providerOut = await runGeminiProvider(
+        systemInstruction,
+        contextPrompt,
+        validFrames,
+        mode
+      );
 
-      const thinkingLevel =
-        mode === 'all_frames' ? ThinkingLevel.LOW : ThinkingLevel.MEDIUM;
-
-      let response;
-      let lastErr: unknown;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        try {
-          response = await ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents: { parts },
-            config: {
-              systemInstruction,
-              responseMimeType: 'application/json',
-              responseSchema: ANALYSIS_RESPONSE_SCHEMA,
-              thinkingConfig: {
-                thinkingLevel,
-              },
-            },
-          });
-          break;
-        } catch (err) {
-          lastErr = err;
-          const msg = err instanceof Error ? err.message : String(err);
-          const isRetryable =
-            msg.includes('429') ||
-            msg.includes('503') ||
-            msg.includes('RESOURCE_EXHAUSTED') ||
-            msg.includes('UNAVAILABLE');
-          if (!isRetryable || attempt === 2) {
-            throw err;
-          }
-          await new Promise((r) => setTimeout(r, 450 * Math.pow(2, attempt)));
-        }
-      }
-      if (!response) {
-        throw lastErr instanceof Error
-          ? lastErr
-          : new Error('Gemini request failed.');
-      }
-
-      const rawText = (response.text || '').trim();
-      if (!rawText) {
+      if (!providerOut.rawText) {
         res.status(502).json({
-          error: 'Gemini returned an empty response. Please try again.',
+          error: 'The selected AI provider returned an empty response. Please try again.',
         });
         return;
       }
 
-      const parsed = JSON.parse(rawText) as {
+      const parsed = JSON.parse(providerOut.rawText) as {
         overallStatus?: string;
         headline?: string;
         bloodFlowAssessment?: {
@@ -390,10 +549,13 @@ async function startServer() {
           flowVectors?: Array<{
             fromX: number;
             fromY: number;
+            ctrlX?: number;
+            ctrlY?: number;
             toX: number;
             toY: number;
             label: string;
             status: string;
+            frameOffset?: number;
           }>;
         };
         stentAssessment?: {
@@ -420,7 +582,6 @@ async function startServer() {
         };
       };
 
-      // Sanitize & clamp coordinates cleanly
       const sanitized = {
         overallStatus: parsed.overallStatus || 'Inconclusive',
         headline: parsed.headline || 'Visual inspection completed.',
@@ -431,27 +592,40 @@ async function startServer() {
             parsed.bloodFlowAssessment?.flowSummary ||
             'No flow assessment returned.',
           flowVectors: (parsed.bloodFlowAssessment?.flowVectors || []).map(
-            (v) => ({
-              fromX: clampCoord(v.fromX),
-              fromY: clampCoord(v.fromY),
-              toX: clampCoord(v.toX),
-              toY: clampCoord(v.toY),
-              label: String(v.label || 'Flow'),
-              status:
-                v.status === 'Delayed' || v.status === 'Blocked'
-                  ? v.status
-                  : 'Normal',
-              frameOffset:
-                typeof (v as { frameOffset?: number }).frameOffset === 'number'
-                  ? Math.max(
-                      0,
-                      Math.min(
-                        validFrames.length - 1,
-                        Math.round((v as { frameOffset?: number }).frameOffset!)
+            (v) => {
+              const fx = clampCoord(v.fromX);
+              const fy = clampCoord(v.fromY);
+              const tx = clampCoord(v.toX);
+              const ty = clampCoord(v.toY);
+              const cx =
+                typeof v.ctrlX === 'number' && Number.isFinite(v.ctrlX)
+                  ? clampCoord(v.ctrlX)
+                  : (fx + tx) / 2;
+              const cy =
+                typeof v.ctrlY === 'number' && Number.isFinite(v.ctrlY)
+                  ? clampCoord(v.ctrlY)
+                  : (fy + ty) / 2;
+              return {
+                fromX: fx,
+                fromY: fy,
+                ctrlX: cx,
+                ctrlY: cy,
+                toX: tx,
+                toY: ty,
+                label: String(v.label || 'Flow'),
+                status:
+                  v.status === 'Delayed' || v.status === 'Blocked'
+                    ? v.status
+                    : 'Normal',
+                frameOffset:
+                  typeof v.frameOffset === 'number'
+                    ? Math.max(
+                        0,
+                        Math.min(validFrames.length - 1, Math.round(v.frameOffset))
                       )
-                    )
-                  : undefined,
-            })
+                    : undefined,
+              };
+            }
           ),
         },
         stentAssessment: {
@@ -509,15 +683,18 @@ async function startServer() {
           recommendations: parsed.clinicalReportSummary?.recommendations || [],
         },
         analyzedAt: new Date().toISOString(),
-        modelUsed: 'gemini-4-hydrogen',
+        modelUsed: providerOut.modelUsed,
+        providerUsed: provider,
       };
 
       res.json(sanitized);
     } catch (err: unknown) {
       const message =
-        err instanceof Error ? err.message : 'Gemini AI analysis failed.';
+        err instanceof Error ? err.message : 'AI angiography analysis failed.';
       const status =
-        message.includes('API_KEY') || message.includes('PERMISSION_DENIED')
+        message.includes('API_KEY') ||
+        message.includes('PERMISSION_DENIED') ||
+        message.includes('not configured')
           ? 403
           : message.includes('429') || message.includes('RESOURCE_EXHAUSTED')
             ? 429
@@ -526,13 +703,36 @@ async function startServer() {
     }
   });
 
+  const httpServer = http.createServer(app);
+
   if (!IS_PROD) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
+    const viteReady = (async () => {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: {
+          middlewareMode: true,
+          hmr: process.env.DISABLE_HMR !== 'true',
+          ws:
+            process.env.DISABLE_HMR === 'true'
+              ? false
+              : { server: httpServer },
+        },
+        appType: 'spa',
+      });
+      return vite.middlewares;
+    })();
+
+    // Surface Vite initialization failures clearly if anything fails
+    viteReady.catch((err) => {
+      console.error('Vite middleware initialization failed:', err);
     });
-    app.use(vite.middlewares);
+
+    app.use((req, res, next) => {
+      viteReady.then(
+        (middlewares) => middlewares(req, res, next),
+        (err) => next(err)
+      );
+    });
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
@@ -546,8 +746,11 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`CardioPACS server listening on http://0.0.0.0:${PORT}`);
+  await new Promise<void>((resolve) => {
+    httpServer.listen(PORT, '0.0.0.0', () => {
+      console.log(`CardioPACS server listening on http://0.0.0.0:${PORT}`);
+      resolve();
+    });
   });
 }
 

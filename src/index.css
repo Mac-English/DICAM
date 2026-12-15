@@ -32,6 +32,10 @@
     font-family: var(--font-sans);
   }
 
+  canvas {
+    touch-action: none;
+  }
+
   .font-mono {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;

@@ -4,11 +4,24 @@ import { formatCArmAngle, inferCoronaryTerritory } from './qcaTools';
 import type {
   AiFlowVector,
   AiLocalizedFinding,
+  AiProviderId,
+  AiProviderInfo,
   AiRunAnalysis,
   DicomRun,
   QcaMeasurement,
   ViewportState,
 } from './types/dicom';
+
+export async function fetchAiProviders(): Promise<AiProviderInfo[]> {
+  try {
+    const res = await fetch('/api/ai-providers');
+    if (!res.ok) return [];
+    const data = (await res.json()) as { providers?: AiProviderInfo[] };
+    return Array.isArray(data.providers) ? data.providers : [];
+  } catch {
+    return [];
+  }
+}
 
 async function renderRunFrameToBase64(
   run: DicomRun,
@@ -23,6 +36,8 @@ async function renderRunFrameToBase64(
     run.decodedFrames[frameIdx] || (await decodeRunFrame(run, frameIdx));
   if (!frame) return null;
 
+  // Always pass calibrated diagnostic monochrome ('grayscale') to the AI vision model
+  // so pseudo-color display LUTs never distort radiographic lumen contrast.
   const rendered = buildRenderedFrameCanvas(
     run,
     frame,
@@ -31,10 +46,11 @@ async function renderRunFrameToBase64(
     ww,
     invert,
     dsa,
-    shutter
+    shutter,
+    'grayscale'
   );
 
-  const maxDim = 768;
+  const maxDim = 1024;
   const scale = Math.min(1, maxDim / Math.max(rendered.width, rendered.height));
   const outW = Math.max(64, Math.round(rendered.width * scale));
   const outH = Math.max(64, Math.round(rendered.height * scale));
@@ -49,7 +65,7 @@ async function renderRunFrameToBase64(
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(rendered, 0, 0, outW, outH);
 
-  const dataUrl = outCanvas.toDataURL('image/jpeg', 0.9);
+  const dataUrl = outCanvas.toDataURL('image/jpeg', 0.92);
   const commaIdx = dataUrl.indexOf(',');
   if (commaIdx < 0) return null;
   return {
@@ -119,6 +135,7 @@ interface RawServerResponse extends Partial<AiRunAnalysis> {
 }
 
 async function postAnalyzeBatch(
+  provider: AiProviderId,
   mode: 'cine_flow' | 'current_frame' | 'all_frames' | 'full_report',
   framesPayload: Array<{
     label: string;
@@ -133,6 +150,7 @@ async function postAnalyzeBatch(
     headers: { 'Content-Type': 'application/json' },
     signal,
     body: JSON.stringify({
+      provider,
       mode,
       frames: framesPayload,
       metadata,
@@ -147,6 +165,7 @@ async function postAnalyzeBatch(
 }
 
 export async function runGeminiAngiographyAnalysis(params: {
+  provider: AiProviderId;
   mode: 'cine_flow' | 'current_frame' | 'full_report';
   activeRun: DicomRun;
   currentFrameIndex: number;
@@ -156,6 +175,7 @@ export async function runGeminiAngiographyAnalysis(params: {
   signal?: AbortSignal;
 }): Promise<AiRunAnalysis> {
   const {
+    provider,
     mode,
     activeRun,
     currentFrameIndex,
@@ -206,16 +226,20 @@ export async function runGeminiAngiographyAnalysis(params: {
     const uniqueIndices = Array.from(new Set([earlyIdx, peakIdx, lateIdx])).sort(
       (a, b) => a - b
     );
-    for (const idx of uniqueIndices) {
-      const encoded = await renderRunFrameToBase64(
-        activeRun,
-        idx,
-        viewport.windowCenter,
-        viewport.windowWidth,
-        viewport.invert,
-        viewport.dsaEnabled,
-        viewport.shutterEnabled
-      );
+    const encodedList = await Promise.all(
+      uniqueIndices.map((idx) =>
+        renderRunFrameToBase64(
+          activeRun,
+          idx,
+          viewport.windowCenter,
+          viewport.windowWidth,
+          viewport.invert,
+          viewport.dsaEnabled,
+          viewport.shutterEnabled
+        ).then((encoded) => ({ idx, encoded }))
+      )
+    );
+    for (const { idx, encoded } of encodedList) {
       if (encoded) {
         const phase =
           idx === peakIdx
@@ -279,6 +303,7 @@ export async function runGeminiAngiographyAnalysis(params: {
   }
 
   const data = await postAnalyzeBatch(
+    provider,
     mode,
     framesPayload,
     buildMetadataPayload(activeRun, allPatientRuns, qcaFindings),
@@ -325,12 +350,14 @@ export async function runGeminiAngiographyAnalysis(params: {
     },
     analyzedAt: data.analyzedAt || new Date().toISOString(),
     modelUsed: data.modelUsed || 'gemini-4-hydrogen',
+    providerUsed: data.providerUsed || provider,
     analyzedFrameCount: framesPayload.length,
     totalFrameCount: activeRun.numFrames,
   };
 }
 
 export async function runGeminiAllFramesAnalysis(params: {
+  provider: AiProviderId;
   activeRun: DicomRun;
   viewport: ViewportState;
   allPatientRuns: DicomRun[];
@@ -343,6 +370,7 @@ export async function runGeminiAllFramesAnalysis(params: {
   signal: AbortSignal;
 }): Promise<AiRunAnalysis> {
   const {
+    provider,
     activeRun,
     viewport,
     allPatientRuns,
@@ -354,6 +382,12 @@ export async function runGeminiAllFramesAnalysis(params: {
   const total = Math.max(1, activeRun.numFrames);
   const meta = buildMetadataPayload(activeRun, allPatientRuns, qcaFindings);
 
+  const batchRanges: Array<{ start: number; end: number }> = [];
+  const batchSize = 4;
+  for (let start = 0; start < total; start += batchSize) {
+    batchRanges.push({ start, end: Math.min(total, start + batchSize) });
+  }
+
   const allFindings: AiLocalizedFinding[] = [];
   const allFlowVectors: AiFlowVector[] = [];
   const keyFindingsSet = new Set<string>();
@@ -364,23 +398,18 @@ export async function runGeminiAllFramesAnalysis(params: {
   let latestFlowSummary = '';
   let stentDetectedAny = false;
   let latestStentSummary = '';
+  let latestModelUsed = 'gemini-4-hydrogen';
   let nextNumber = 1;
+  let doneCount = 0;
 
-  const batchSize = 4;
-  for (let start = 0; start < total; start += batchSize) {
+  const processBatch = async (range: { start: number; end: number }) => {
     if (signal.aborted) {
       throw new DOMException('All-frame AI analysis stopped', 'AbortError');
     }
-
-    const end = Math.min(total, start + batchSize);
-    const batchIndices: number[] = [];
-    const batchFrames: Array<{
-      label: string;
-      mimeType: 'image/jpeg';
-      dataBase64: string;
-    }> = [];
-
-    const indices = Array.from({ length: end - start }, (_, k) => start + k);
+    const indices = Array.from(
+      { length: range.end - range.start },
+      (_, k) => range.start + k
+    );
     const encodedList = await Promise.all(
       indices.map((f) =>
         renderRunFrameToBase64(
@@ -394,6 +423,13 @@ export async function runGeminiAllFramesAnalysis(params: {
         ).then((encoded) => ({ f, encoded }))
       )
     );
+
+    const batchIndices: number[] = [];
+    const batchFrames: Array<{
+      label: string;
+      mimeType: 'image/jpeg';
+      dataBase64: string;
+    }> = [];
     for (const { f, encoded } of encodedList) {
       if (encoded) {
         batchIndices.push(f);
@@ -404,63 +440,85 @@ export async function runGeminiAllFramesAnalysis(params: {
       }
     }
 
-    if (batchFrames.length === 0) continue;
+    if (batchFrames.length === 0) return null;
+    const batchRes = await postAnalyzeBatch(
+      provider,
+      'all_frames',
+      batchFrames,
+      meta,
+      signal
+    );
+    return { range, batchIndices, batchRes };
+  };
 
-    const batchRes = await postAnalyzeBatch('all_frames', batchFrames, meta, signal);
+  // Run 2 batches in parallel for 2x throughput while preserving sequential order
+  for (let i = 0; i < batchRanges.length; i += 2) {
+    if (signal.aborted) {
+      throw new DOMException('All-frame AI analysis stopped', 'AbortError');
+    }
+    const slice = batchRanges.slice(i, i + 2);
+    const results = await Promise.all(slice.map((r) => processBatch(r)));
 
-    if (batchRes.overallStatus) {
-      const s = batchRes.overallStatus;
-      if (s === 'Abnormal' || latestStatus === 'Normal') {
-        latestStatus = s;
-      } else if (s === 'Suspicious' && latestStatus !== 'Abnormal') {
-        latestStatus = s;
-      } else if (s === 'Stent Present' && latestStatus === 'Normal') {
-        latestStatus = s;
+    for (const item of results) {
+      if (!item) continue;
+      const { range, batchIndices, batchRes } = item;
+      doneCount = Math.max(doneCount, range.end);
+
+      if (batchRes.modelUsed) latestModelUsed = batchRes.modelUsed;
+      if (batchRes.overallStatus) {
+        const s = batchRes.overallStatus;
+        if (s === 'Abnormal' || latestStatus === 'Normal') {
+          latestStatus = s;
+        } else if (s === 'Suspicious' && latestStatus !== 'Abnormal') {
+          latestStatus = s;
+        } else if (s === 'Stent Present' && latestStatus === 'Normal') {
+          latestStatus = s;
+        }
       }
-    }
-    if (batchRes.headline) latestHeadline = batchRes.headline;
-    if (batchRes.bloodFlowAssessment?.timiFlowGrade) {
-      latestTimi = batchRes.bloodFlowAssessment.timiFlowGrade;
-    }
-    if (batchRes.bloodFlowAssessment?.flowSummary) {
-      latestFlowSummary = batchRes.bloodFlowAssessment.flowSummary;
-    }
-    if (batchRes.stentAssessment?.stentDetected) {
-      stentDetectedAny = true;
-    }
-    if (batchRes.stentAssessment?.stentSummary) {
-      latestStentSummary = batchRes.stentAssessment.stentSummary;
-    }
+      if (batchRes.headline) latestHeadline = batchRes.headline;
+      if (batchRes.bloodFlowAssessment?.timiFlowGrade) {
+        latestTimi = batchRes.bloodFlowAssessment.timiFlowGrade;
+      }
+      if (batchRes.bloodFlowAssessment?.flowSummary) {
+        latestFlowSummary = batchRes.bloodFlowAssessment.flowSummary;
+      }
+      if (batchRes.stentAssessment?.stentDetected) {
+        stentDetectedAny = true;
+      }
+      if (batchRes.stentAssessment?.stentSummary) {
+        latestStentSummary = batchRes.stentAssessment.stentSummary;
+      }
 
-    for (const kf of batchRes.clinicalReportSummary?.keyFindings || []) {
-      keyFindingsSet.add(kf);
-    }
-    for (const rec of batchRes.clinicalReportSummary?.recommendations || []) {
-      recommendationsSet.add(rec);
-    }
+      for (const kf of batchRes.clinicalReportSummary?.keyFindings || []) {
+        keyFindingsSet.add(kf);
+      }
+      for (const rec of batchRes.clinicalReportSummary?.recommendations || []) {
+        recommendationsSet.add(rec);
+      }
 
-    for (const vec of batchRes.bloodFlowAssessment?.flowVectors || []) {
-      const mappedFrame =
-        typeof vec.frameOffset === 'number'
-          ? batchIndices[vec.frameOffset] ?? batchIndices[0]
-          : batchIndices[0];
-      allFlowVectors.push({
-        ...vec,
-        frameIndex: mappedFrame,
-      });
-    }
+      for (const vec of batchRes.bloodFlowAssessment?.flowVectors || []) {
+        const mappedFrame =
+          typeof vec.frameOffset === 'number'
+            ? batchIndices[vec.frameOffset] ?? batchIndices[0]
+            : batchIndices[0];
+        allFlowVectors.push({
+          ...vec,
+          frameIndex: mappedFrame,
+        });
+      }
 
-    for (const f of batchRes.findings || []) {
-      const mappedFrame =
-        typeof f.frameOffset === 'number'
-          ? batchIndices[f.frameOffset] ?? batchIndices[0]
-          : batchIndices[0];
-      allFindings.push({
-        ...f,
-        id: `ai_all_${mappedFrame}_${nextNumber}`,
-        indexNumber: nextNumber++,
-        frameIndex: mappedFrame,
-      });
+      for (const f of batchRes.findings || []) {
+        const mappedFrame =
+          typeof f.frameOffset === 'number'
+            ? batchIndices[f.frameOffset] ?? batchIndices[0]
+            : batchIndices[0];
+        allFindings.push({
+          ...f,
+          id: `ai_all_${mappedFrame}_${nextNumber}`,
+          indexNumber: nextNumber++,
+          frameIndex: mappedFrame,
+        });
+      }
     }
 
     const partial: AiRunAnalysis = {
@@ -469,7 +527,7 @@ export async function runGeminiAllFramesAnalysis(params: {
       overallStatus: latestStatus,
       headline:
         latestHeadline ||
-        `Continuous frame-by-frame analysis (${end}/${total} frames scanned).`,
+        `Continuous frame-by-frame analysis (${doneCount}/${total} frames scanned).`,
       bloodFlowAssessment: {
         timiFlowGrade: latestTimi,
         flowSummary: latestFlowSummary,
@@ -485,12 +543,13 @@ export async function runGeminiAllFramesAnalysis(params: {
         recommendations: Array.from(recommendationsSet),
       },
       analyzedAt: new Date().toISOString(),
-      modelUsed: batchRes.modelUsed || 'gemini-4-hydrogen',
-      analyzedFrameCount: end,
+      modelUsed: latestModelUsed,
+      providerUsed: provider,
+      analyzedFrameCount: doneCount,
       totalFrameCount: total,
     };
 
-    onProgress(end, total, partial);
+    onProgress(doneCount, total, partial);
   }
 
   return {
@@ -515,7 +574,8 @@ export async function runGeminiAllFramesAnalysis(params: {
       recommendations: Array.from(recommendationsSet),
     },
     analyzedAt: new Date().toISOString(),
-    modelUsed: 'gemini-4-hydrogen',
+    modelUsed: latestModelUsed,
+    providerUsed: provider,
     analyzedFrameCount: total,
     totalFrameCount: total,
   };

@@ -25,6 +25,7 @@ import {
   Maximize2,
   Menu,
   Moon,
+  Palette,
   PanelLeftClose,
   PanelLeftOpen,
   Pause,
@@ -41,6 +42,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  fetchAiProviders,
   runGeminiAllFramesAnalysis,
   runGeminiAngiographyAnalysis,
 } from './aiAnalyzer';
@@ -78,7 +80,10 @@ import {
   saveAllQcaFindings,
 } from './qcaTools';
 import type {
+  AiProviderId,
+  AiProviderInfo,
   AiRunAnalysis,
+  ColorMapPreset,
   CoronaryVessel,
   DicomPatientInfo,
   DicomRun,
@@ -113,6 +118,9 @@ function getInitialViewportForRun(run: DicomRun | null): ViewportState {
       shutterEnabled: true,
       dsaEnabled: false,
       hudVisible: true,
+      colorMap: 'organ_color',
+      futuristicHologram: false,
+      sharpen: true,
     };
   }
   return {
@@ -125,6 +133,9 @@ function getInitialViewportForRun(run: DicomRun | null): ViewportState {
     shutterEnabled: true,
     dsaEnabled: false,
     hudVisible: true,
+    colorMap: 'organ_color',
+    futuristicHologram: false,
+    sharpen: true,
   };
 }
 
@@ -189,8 +200,11 @@ export default function App() {
   });
   const exportAbortRef = useRef<AbortController | null>(null);
 
-  // Gemini AI Angiography & Flow Analysis State
+  // Multi-Provider AI Angiography & Flow Analysis State
   const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
+  const [aiProviders, setAiProviders] = useState<AiProviderInfo[]>([]);
+  const [selectedAiProvider, setSelectedAiProvider] =
+    useState<AiProviderId>('gemini');
   const [aiAnalysesByRun, setAiAnalysesByRun] = useState<
     Record<string, AiRunAnalysis>
   >({});
@@ -204,13 +218,22 @@ export default function App() {
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiOverlayVisible, setAiOverlayVisible] = useState(true);
   const [showFlowVectors, setShowFlowVectors] = useState(true);
+  const [showPinNumbers, setShowPinNumbers] = useState(false);
   const [selectedAiFindingId, setSelectedAiFindingId] = useState<string | null>(
     null
   );
   const [showAiBigScreen, setShowAiBigScreen] = useState(false);
 
+  useEffect(() => {
+    fetchAiProviders().then((list) => {
+      if (list.length > 0) setAiProviders(list);
+    });
+  }, []);
+
   // Collapsible Layout Panels & Workstation Theme (Light / Dark)
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    return typeof window !== 'undefined' && window.innerWidth < 768;
+  });
   const [toolbarCollapsed, setToolbarCollapsed] = useState(false);
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     try {
@@ -321,6 +344,9 @@ export default function App() {
             ? prev.dsaEnabled
             : false,
         hudVisible: preserveToggleState ? prev.hudVisible : true,
+        colorMap: preserveToggleState ? prev.colorMap : 'organ_color',
+        futuristicHologram: preserveToggleState ? prev.futuristicHologram : false,
+        sharpen: preserveToggleState ? prev.sharpen : true,
       }));
     },
     [allRuns]
@@ -550,6 +576,7 @@ export default function App() {
               analysis: activeAiAnalysis,
               selectedFindingId: selectedAiFindingId,
               showFlowVectors,
+              showPinNumbers,
               timeMs,
             }
           : null
@@ -567,6 +594,7 @@ export default function App() {
       aiOverlayVisible,
       selectedAiFindingId,
       showFlowVectors,
+      showPinNumbers,
     ]
   );
 
@@ -1117,6 +1145,7 @@ export default function App() {
         const total = Math.max(1, activeRun.numFrames);
         setAiAllFramesProgress({ active: true, done: 0, total });
         const result = await runGeminiAllFramesAnalysis({
+          provider: selectedAiProvider,
           activeRun,
           viewport,
           allPatientRuns: patientRuns,
@@ -1139,6 +1168,7 @@ export default function App() {
       } else {
         setAiAllFramesProgress(null);
         const result = await runGeminiAngiographyAnalysis({
+          provider: selectedAiProvider,
           mode,
           activeRun,
           currentFrameIndex: frameIndex,
@@ -1156,7 +1186,7 @@ export default function App() {
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {
         setAiError(
-          err instanceof Error ? err.message : 'Failed to run Gemini analysis.'
+          err instanceof Error ? err.message : 'Failed to run AI analysis.'
         );
       }
     } finally {
@@ -1329,7 +1359,7 @@ export default function App() {
 
   return (
     <div
-      className="flex h-screen w-screen overflow-hidden bg-slate-50 dark:bg-[#0b0d10] text-slate-900 dark:text-slate-100 select-none"
+      className="flex h-screen w-screen items-center justify-center bg-slate-200 dark:bg-[#050608] p-0 md:p-2.5 overflow-hidden"
       onDragOver={(e) => {
         e.preventDefault();
         setIsDraggingOver(true);
@@ -1339,6 +1369,7 @@ export default function App() {
       }}
       onDrop={handleDrop}
     >
+      <div className="flex h-full w-full md:h-[98vh] md:max-w-[1600px] md:rounded-xl md:border md:border-slate-300 dark:md:border-slate-800/90 shadow-2xl overflow-hidden bg-slate-50 dark:bg-[#0b0d10] text-slate-900 dark:text-slate-100 select-none relative flex-col">
       {/* Hidden Folder & Multi-File Inputs */}
       <input
         ref={folderInputRef}
@@ -1931,6 +1962,73 @@ export default function App() {
                 Invert (I)
               </button>
 
+              {/* Colorize Frame / Pseudo-Color LUT Control */}
+              <div
+                className={`flex items-center gap-1 rounded border px-2 py-0.5 transition-colors ${
+                  viewport.colorMap !== 'grayscale'
+                    ? 'border-cyan-500 bg-cyan-50 dark:bg-cyan-500/20 text-cyan-800 dark:text-cyan-200'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0b0d10] text-slate-700 dark:text-slate-300'
+                } ${!activeRun ? 'opacity-40' : ''}`}
+                title="Colorize X-ray / angiography frames with clinical LUT palettes"
+              >
+                <Palette className="h-3.5 w-3.5 shrink-0 text-cyan-600 dark:text-cyan-400" />
+                <select
+                  disabled={!activeRun}
+                  value={viewport.colorMap}
+                  onChange={(e) =>
+                    setViewport((v) => ({
+                      ...v,
+                      colorMap: e.target.value as ColorMapPreset,
+                    }))
+                  }
+                  aria-label="Colorize frame LUT"
+                  className="bg-transparent py-0.5 text-xs font-medium focus:outline-none disabled:cursor-not-allowed"
+                >
+                  <option
+                    value="grayscale"
+                    className="bg-white text-slate-900 dark:bg-[#11151c] dark:text-slate-100"
+                  >
+                    Colorize: Off (Mono)
+                  </option>
+                  <option
+                    value="angiocrimson"
+                    className="bg-white text-slate-900 dark:bg-[#11151c] dark:text-slate-100"
+                  >
+                    Colorize: Angio Flow
+                  </option>
+                  <option
+                    value="thermal"
+                    className="bg-white text-slate-900 dark:bg-[#11151c] dark:text-slate-100"
+                  >
+                    Colorize: Thermal Heat
+                  </option>
+                  <option
+                    value="vascular_cyan"
+                    className="bg-white text-slate-900 dark:bg-[#11151c] dark:text-slate-100"
+                  >
+                    Colorize: Vascular Cyan
+                  </option>
+                  <option
+                    value="gold_xray"
+                    className="bg-white text-slate-900 dark:bg-[#11151c] dark:text-slate-100"
+                  >
+                    Colorize: Amber Gold
+                  </option>
+                  <option
+                    value="rainbow_pet"
+                    className="bg-white text-slate-900 dark:bg-[#11151c] dark:text-slate-100"
+                  >
+                    Colorize: Spectrum LUT
+                  </option>
+                  <option
+                    value="organ_color"
+                    className="bg-white text-slate-900 dark:bg-[#11151c] dark:text-slate-100 font-semibold"
+                  >
+                    Colorize: Organ Anatomical RGB
+                  </option>
+                </select>
+              </div>
+
               <button
                 type="button"
                 disabled={!activeRun || !activeRun.shutter}
@@ -1970,6 +2068,26 @@ export default function App() {
                   <EyeOff className="h-3.5 w-3.5" />
                 )}
                 <span>HUD (H)</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!activeRun}
+                onClick={() =>
+                  setViewport((v) => ({
+                    ...v,
+                    futuristicHologram: !v.futuristicHologram,
+                  }))
+                }
+                className={`flex items-center gap-1 whitespace-nowrap rounded border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-40 ${
+                  viewport.futuristicHologram
+                    ? 'border-cyan-400 bg-cyan-500/30 text-cyan-200 shadow-glow'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0b0d10] text-slate-700 dark:text-slate-300 hover:border-cyan-500/50'
+                }`}
+                title="Toggle futuristic sci-fi holographic scanline HUD overlay"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-cyan-400 animate-pulse" />
+                <span>Futuristic Sci-Fi HUD</span>
               </button>
 
               <button
@@ -2291,11 +2409,16 @@ export default function App() {
           isLoading={aiLoading}
           allFramesProgress={aiAllFramesProgress}
           error={aiError}
+          providers={aiProviders}
+          selectedProvider={selectedAiProvider}
+          onSelectProvider={setSelectedAiProvider}
           aiOverlayVisible={aiOverlayVisible}
           showFlowVectors={showFlowVectors}
+          showPinNumbers={showPinNumbers}
           selectedFindingId={selectedAiFindingId}
           onToggleOverlay={() => setAiOverlayVisible((v) => !v)}
           onToggleFlowVectors={() => setShowFlowVectors((v) => !v)}
+          onTogglePinNumbers={() => setShowPinNumbers((v) => !v)}
           onSelectFinding={setSelectedAiFindingId}
           onJumpToFrame={handleJumpToAiFrame}
           onRunAnalysis={handleRunAiAnalysis}
@@ -2316,9 +2439,11 @@ export default function App() {
           analysis={aiAnalysesByRun[activeRun.id]}
           aiOverlayVisible={aiOverlayVisible}
           showFlowVectors={showFlowVectors}
+          showPinNumbers={showPinNumbers}
           selectedFindingId={selectedAiFindingId}
           onToggleOverlay={() => setAiOverlayVisible((v) => !v)}
           onToggleFlowVectors={() => setShowFlowVectors((v) => !v)}
+          onTogglePinNumbers={() => setShowPinNumbers((v) => !v)}
           onSelectFinding={setSelectedAiFindingId}
           onJumpToFrame={handleJumpToAiFrame}
           onClose={() => setShowAiBigScreen(false)}
@@ -2373,6 +2498,7 @@ export default function App() {
           onClose={() => setShowVideoModal(false)}
         />
       )}
+      </div>
     </div>
   );
 }

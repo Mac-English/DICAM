@@ -8,6 +8,7 @@ import {
 import type {
   AiLocalizedFinding,
   AiRunAnalysis,
+  ColorMapPreset,
   DecodedFrame,
   DicomRun,
   Point2D,
@@ -15,6 +16,79 @@ import type {
   RulerMeasurement,
   ViewportState,
 } from './types/dicom';
+
+type RgbStop = [number, number, number, number]; // [pos 0..1, r, g, b]
+
+function buildLutFromStops(stops: RgbStop[]): Uint8Array {
+  const lut = new Uint8Array(256 * 3);
+  for (let i = 0; i < 256; i++) {
+    const t = i / 255;
+    let s0 = stops[0];
+    let s1 = stops[stops.length - 1];
+    for (let k = 0; k < stops.length - 1; k++) {
+      if (t >= stops[k][0] && t <= stops[k + 1][0]) {
+        s0 = stops[k];
+        s1 = stops[k + 1];
+        break;
+      }
+    }
+    const span = Math.max(0.0001, s1[0] - s0[0]);
+    const f = Math.max(0, Math.min(1, (t - s0[0]) / span));
+    lut[i * 3] = Math.round(s0[1] + (s1[1] - s0[1]) * f);
+    lut[i * 3 + 1] = Math.round(s0[2] + (s1[2] - s0[2]) * f);
+    lut[i * 3 + 2] = Math.round(s0[3] + (s1[3] - s0[3]) * f);
+  }
+  return lut;
+}
+
+const COLOR_LUTS: Record<Exclude<ColorMapPreset, 'grayscale'>, Uint8Array> = {
+  angiocrimson: buildLutFromStops([
+    [0.0, 5, 10, 22],
+    [0.28, 18, 42, 78],
+    [0.52, 130, 32, 54],
+    [0.75, 225, 78, 46],
+    [0.9, 250, 180, 70],
+    [1.0, 255, 248, 225],
+  ]),
+  thermal: buildLutFromStops([
+    [0.0, 4, 4, 12],
+    [0.25, 86, 16, 118],
+    [0.5, 210, 42, 48],
+    [0.75, 248, 148, 20],
+    [0.92, 255, 232, 95],
+    [1.0, 255, 255, 255],
+  ]),
+  vascular_cyan: buildLutFromStops([
+    [0.0, 4, 10, 14],
+    [0.3, 10, 58, 76],
+    [0.58, 14, 138, 168],
+    [0.82, 56, 218, 244],
+    [1.0, 235, 252, 255],
+  ]),
+  gold_xray: buildLutFromStops([
+    [0.0, 8, 6, 3],
+    [0.35, 92, 54, 14],
+    [0.68, 198, 134, 34],
+    [0.88, 246, 204, 104],
+    [1.0, 255, 248, 220],
+  ]),
+  rainbow_pet: buildLutFromStops([
+    [0.0, 4, 4, 16],
+    [0.22, 24, 62, 188],
+    [0.45, 16, 182, 198],
+    [0.66, 62, 208, 92],
+    [0.84, 248, 198, 28],
+    [1.0, 248, 52, 64],
+  ]),
+  organ_color: buildLutFromStops([
+    [0.0, 10, 16, 42],
+    [0.2, 45, 120, 175],
+    [0.4, 165, 55, 142],
+    [0.65, 245, 35, 55],
+    [0.85, 255, 195, 45],
+    [1.0, 255, 255, 255],
+  ]),
+};
 
 const MAX_CACHE_ENTRIES = 160;
 const frameCanvasCache = new Map<string, HTMLCanvasElement>();
@@ -30,9 +104,10 @@ function getCacheKey(
   ww: number,
   invert: boolean,
   dsa: boolean,
-  shutter: boolean
+  shutter: boolean,
+  colorMap: ColorMapPreset
 ): string {
-  return `${runId}|${frameIdx}|${Math.round(wc)}|${Math.round(ww)}|${invert ? 1 : 0}|${dsa ? 1 : 0}|${shutter ? 1 : 0}`;
+  return `${runId}|${frameIdx}|${Math.round(wc)}|${Math.round(ww)}|${invert ? 1 : 0}|${dsa ? 1 : 0}|${shutter ? 1 : 0}|${colorMap}`;
 }
 
 export function buildRenderedFrameCanvas(
@@ -43,7 +118,8 @@ export function buildRenderedFrameCanvas(
   ww: number,
   invert: boolean,
   dsaEnabled: boolean,
-  shutterEnabled: boolean
+  shutterEnabled: boolean,
+  colorMap: ColorMapPreset = 'grayscale'
 ): HTMLCanvasElement {
   const effectiveDsa =
     dsaEnabled && run.dsaBackground !== null && frame.samplesPerPixel === 1;
@@ -55,7 +131,8 @@ export function buildRenderedFrameCanvas(
     ww,
     invert,
     effectiveDsa,
-    effectiveShutter
+    effectiveShutter,
+    colorMap
   );
 
   const cached = frameCanvasCache.get(key);
@@ -78,6 +155,7 @@ export function buildRenderedFrameCanvas(
   const safeWw = Math.max(1, ww);
   const low = wc - safeWw / 2;
   const scale = 255 / safeWw;
+  const lut = colorMap !== 'grayscale' ? COLOR_LUTS[colorMap] : null;
 
   if (frame.samplesPerPixel === 3) {
     const d = frame.data;
@@ -100,10 +178,22 @@ export function buildRenderedFrameCanvas(
             g = 255 - g;
             b = 255 - b;
           }
-          out[p4] = r;
-          out[p4 + 1] = g;
-          out[p4 + 2] = b;
-          out[p4 + 3] = 255;
+          if (lut) {
+            const lum = Math.max(
+              0,
+              Math.min(255, Math.round(0.299 * r + 0.587 * g + 0.114 * b))
+            );
+            const li = lum * 3;
+            out[p4] = lut[li];
+            out[p4 + 1] = lut[li + 1];
+            out[p4 + 2] = lut[li + 2];
+            out[p4 + 3] = 255;
+          } else {
+            out[p4] = r;
+            out[p4 + 1] = g;
+            out[p4 + 2] = b;
+            out[p4 + 3] = 255;
+          }
         }
       }
     }
@@ -126,10 +216,18 @@ export function buildRenderedFrameCanvas(
           const clamped = diff < 0 ? 0 : diff > 255 ? 255 : diff;
           let g = 255 - clamped;
           if (invert) g = 255 - g;
-          out[p4] = g;
-          out[p4 + 1] = g;
-          out[p4 + 2] = g;
-          out[p4 + 3] = 255;
+          if (lut) {
+            const li = Math.round(g) * 3;
+            out[p4] = lut[li];
+            out[p4 + 1] = lut[li + 1];
+            out[p4 + 2] = lut[li + 2];
+            out[p4 + 3] = 255;
+          } else {
+            out[p4] = g;
+            out[p4 + 1] = g;
+            out[p4 + 2] = g;
+            out[p4 + 3] = 255;
+          }
         }
       }
     }
@@ -150,10 +248,18 @@ export function buildRenderedFrameCanvas(
           if (g < 0) g = 0;
           else if (g > 255) g = 255;
           if (invert) g = 255 - g;
-          out[p4] = g;
-          out[p4 + 1] = g;
-          out[p4 + 2] = g;
-          out[p4 + 3] = 255;
+          if (lut) {
+            const li = Math.round(g) * 3;
+            out[p4] = lut[li];
+            out[p4 + 1] = lut[li + 1];
+            out[p4 + 2] = lut[li + 2];
+            out[p4 + 3] = 255;
+          } else {
+            out[p4] = g;
+            out[p4 + 1] = g;
+            out[p4 + 2] = g;
+            out[p4 + 3] = 255;
+          }
         }
       }
     }
@@ -659,6 +765,19 @@ function getAiFindingColor(f: AiLocalizedFinding): string {
   return '#38bdf8'; // sky-400
 }
 
+function evalQuadBezier(
+  p0: Point2D,
+  c: Point2D,
+  p1: Point2D,
+  t: number
+): Point2D {
+  const mt = 1 - t;
+  return {
+    x: mt * mt * p0.x + 2 * mt * t * c.x + t * t * p1.x,
+    y: mt * mt * p0.y + 2 * mt * t * c.y + t * t * p1.y,
+  };
+}
+
 export function drawAiAnalysisOverlay(
   ctx: CanvasRenderingContext2D,
   imgW: number,
@@ -668,7 +787,8 @@ export function drawAiAnalysisOverlay(
   selectedFindingId: string | null,
   showFlowVectors: boolean,
   currentFrameIndex?: number,
-  timeMs: number = performance.now()
+  timeMs: number = performance.now(),
+  showPinNumbers = false
 ): void {
   const normToScreen = (nx: number, ny: number): Point2D =>
     imageToScreenPoint(
@@ -681,13 +801,17 @@ export function drawAiAnalysisOverlay(
 
   const isFrameScoped = analysis.mode === 'all_frames';
   const matchesFrame = (itemFrame?: number): boolean => {
-    if (!isFrameScoped || currentFrameIndex === undefined || itemFrame === undefined) {
+    if (
+      !isFrameScoped ||
+      currentFrameIndex === undefined ||
+      itemFrame === undefined
+    ) {
       return true;
     }
     return Math.abs(itemFrame - currentFrameIndex) <= 1;
   };
 
-  // 1. Draw animated directional Blood Flow vectors
+  // 1. Word-free Luminous Curved Fluid / Blood Flow Streams
   if (showFlowVectors && analysis.bloodFlowAssessment.flowVectors.length > 0) {
     const visibleVectors = analysis.bloodFlowAssessment.flowVectors.filter((v) =>
       matchesFrame(v.frameIndex)
@@ -696,90 +820,131 @@ export function drawAiAnalysisOverlay(
       const vec = visibleVectors[vi];
       const p1 = normToScreen(vec.fromX, vec.fromY);
       const p2 = normToScreen(vec.toX, vec.toY);
-      const color =
-        vec.status === 'Blocked'
-          ? '#f43f5e'
-          : vec.status === 'Delayed'
-            ? '#f59e0b'
-            : '#22d3ee';
+      const ctrl = normToScreen(
+        vec.ctrlX ?? (vec.fromX + vec.toX) / 2,
+        vec.ctrlY ?? (vec.fromY + vec.toY) / 2
+      );
+
+      const isBlocked = vec.status === 'Blocked';
+      const isDelayed = vec.status === 'Delayed';
+      const color = isBlocked ? '#f43f5e' : isDelayed ? '#f59e0b' : '#22d3ee';
+      const glowColor = isBlocked
+        ? 'rgba(244, 63, 94, 0.24)'
+        : isDelayed
+          ? 'rgba(245, 158, 11, 0.24)'
+          : 'rgba(34, 211, 238, 0.26)';
 
       ctx.save();
-      ctx.strokeStyle = color;
-      ctx.fillStyle = color;
-      ctx.lineWidth = 2;
 
-      // Flowing animated dash offset along blood direction
-      const dashSpeed =
-        vec.status === 'Blocked' ? 0.01 : vec.status === 'Delayed' ? 0.022 : 0.045;
-      ctx.setLineDash([7, 5]);
+      // Soft luminous vessel fluid wash along the curved path
+      ctx.strokeStyle = glowColor;
+      ctx.lineWidth = 7;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.quadraticCurveTo(ctrl.x, ctrl.y, p2.x, p2.y);
+      ctx.stroke();
+
+      // Animated dashed stream core
+      const dashSpeed = isBlocked ? 0.012 : isDelayed ? 0.026 : 0.055;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 6]);
       ctx.lineDashOffset = -((timeMs * dashSpeed) % 12);
       ctx.beginPath();
       ctx.moveTo(p1.x, p1.y);
-      ctx.lineTo(p2.x, p2.y);
+      ctx.quadraticCurveTo(ctrl.x, ctrl.y, p2.x, p2.y);
       ctx.stroke();
-
-      // Animated traveling blood-flow contrast bead
       ctx.setLineDash([]);
-      const rawPhase = (timeMs * (vec.status === 'Delayed' ? 0.00045 : 0.00085) + vi * 0.27) % 1;
-      const t = vec.status === 'Blocked' ? Math.min(0.62, rawPhase * 0.72) : rawPhase;
-      const bx = p1.x + (p2.x - p1.x) * t;
-      const by = p1.y + (p2.y - p1.y) * t;
 
-      ctx.fillStyle = `${color}55`;
-      ctx.beginPath();
-      ctx.arc(bx, by, 6.5, 0, Math.PI * 2);
-      ctx.fill();
+      // Multi-droplet contrast/fluid flow beads moving along curved vessel
+      const numBeads = isBlocked ? 2 : 3;
+      const beadSpeed = isBlocked ? 0.00042 : isDelayed ? 0.00052 : 0.00095;
+      for (let b = 0; b < numBeads; b++) {
+        const rawPhase = (timeMs * beadSpeed + vi * 0.23 + b / numBeads) % 1;
+        const t = isBlocked ? Math.min(0.66, rawPhase * 0.72) : rawPhase;
+        const beadPt = evalQuadBezier(p1, ctrl, p2, t);
 
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(bx, by, 2.7, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Crisp arrowhead at vessel downstream end
-      const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
-      const headLen = 9;
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.moveTo(p2.x, p2.y);
-      ctx.lineTo(
-        p2.x - headLen * Math.cos(angle - Math.PI / 6),
-        p2.y - headLen * Math.sin(angle - Math.PI / 6)
-      );
-      ctx.lineTo(
-        p2.x - headLen * Math.cos(angle + Math.PI / 6),
-        p2.y - headLen * Math.sin(angle + Math.PI / 6)
-      );
-      ctx.closePath();
-      ctx.fill();
-      ctx.restore();
-
-      const midX = (p1.x + p2.x) / 2;
-      const midY = (p1.y + p2.y) / 2;
-      if (vec.label && visibleVectors.length <= 4) {
-        drawScrimmedLabel(
-          ctx,
-          `FLOW (${vec.status}): ${vec.label}`,
-          midX + 8,
-          midY - 8,
-          color,
-          color
+        const grad = ctx.createRadialGradient(
+          beadPt.x,
+          beadPt.y,
+          0.5,
+          beadPt.x,
+          beadPt.y,
+          7.5
         );
+        grad.addColorStop(0, '#ffffff');
+        grad.addColorStop(0.4, color);
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(beadPt.x, beadPt.y, 7.5, 0, Math.PI * 2);
+        ctx.fill();
       }
+
+      if (isBlocked) {
+        // Turbulent red obstruction flare where flow stalls
+        const stallPt = evalQuadBezier(p1, ctrl, p2, 0.7);
+        const stallPulse = 7 + Math.sin(timeMs * 0.008 + vi) * 2.2;
+        const blockGrad = ctx.createRadialGradient(
+          stallPt.x,
+          stallPt.y,
+          1,
+          stallPt.x,
+          stallPt.y,
+          stallPulse + 5
+        );
+        blockGrad.addColorStop(0, 'rgba(244, 63, 94, 0.78)');
+        blockGrad.addColorStop(0.55, 'rgba(244, 63, 94, 0.28)');
+        blockGrad.addColorStop(1, 'rgba(244, 63, 94, 0)');
+        ctx.fillStyle = blockGrad;
+        ctx.beginPath();
+        ctx.arc(stallPt.x, stallPt.y, stallPulse + 5, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // Clean directional arrowhead tangent to curve end
+        const tangentX = p2.x - ctrl.x;
+        const tangentY = p2.y - ctrl.y;
+        const angle =
+          Math.hypot(tangentX, tangentY) > 1
+            ? Math.atan2(tangentY, tangentX)
+            : Math.atan2(p2.y - p1.y, p2.x - p1.x);
+        const headLen = 8.5;
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(p2.x, p2.y);
+        ctx.lineTo(
+          p2.x - headLen * Math.cos(angle - Math.PI / 6),
+          p2.y - headLen * Math.sin(angle - Math.PI / 6)
+        );
+        ctx.lineTo(
+          p2.x - headLen * Math.cos(angle + Math.PI / 6),
+          p2.y - headLen * Math.sin(angle + Math.PI / 6)
+        );
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      ctx.restore();
     }
   }
 
-  // 2. Filter findings to active frame window (when in all_frames mode)
+  // 2. Pure Visual Color Effects on Focal Findings (ZERO words on screen)
   const visibleFindings = analysis.findings.filter(
     (f) => selectedFindingId === f.id || matchesFrame(f.frameIndex)
   );
-  const showAllTextCallouts = visibleFindings.length <= 4;
 
-  // 3. Draw pinpoint precision reticles, tight stent boxes, motion graphics, & numbered pins (1, 2, 3...)
   for (let i = 0; i < visibleFindings.length; i++) {
     const f = visibleFindings[i];
     const color = getAiFindingColor(f);
     const isSelected = selectedFindingId === f.id;
     const pinNumber = f.indexNumber || i + 1;
+    const cat = f.category.toLowerCase();
+    const st = f.status.toLowerCase();
+    const isBlockage = cat.includes('blockage') || st === 'abnormal';
+    const isStent = cat.includes('stent') || st === 'stent';
+    const isSuspicious = cat.includes('suspicious') || st === 'suspicious';
+    const isNormal = cat.includes('normal') || st === 'normal';
 
     const normPx =
       f.point && typeof f.point.x === 'number'
@@ -793,30 +958,41 @@ export function drawAiAnalysisOverlay(
 
     ctx.save();
 
-    if (f.shape === 'box') {
-      // Tight colored bounding square (for stents / localized calcifications)
-      // Clamp oversized boxes so they stay tightly focused around the pinpoint
-      const clampedXmin = Math.max(f.box.xmin, normPx - 65);
-      const clampedXmax = Math.min(f.box.xmax, normPx + 65);
-      const clampedYmin = Math.max(f.box.ymin, normPy - 65);
-      const clampedYmax = Math.min(f.box.ymax, normPy + 65);
+    // Localized soft color aura/glow tightly hugging ONLY the exact spot
+    const glowRadius = isSelected ? 26 : isBlockage ? 20 : isSuspicious ? 17 : 14;
+    const aura = ctx.createRadialGradient(pt.x, pt.y, 1, pt.x, pt.y, glowRadius);
+    aura.addColorStop(0, isSelected ? `${color}88` : `${color}66`);
+    aura.addColorStop(0.5, `${color}28`);
+    aura.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, glowRadius, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (f.shape === 'box' || isStent) {
+      // Tight golden/violet corner-bracket box (no text)
+      const clampedXmin = Math.max(f.box.xmin, normPx - 60);
+      const clampedXmax = Math.min(f.box.xmax, normPx + 60);
+      const clampedYmin = Math.max(f.box.ymin, normPy - 60);
+      const clampedYmax = Math.min(f.box.ymax, normPy + 60);
       const tlRaw = normToScreen(clampedXmin, clampedYmin);
       const brRaw = normToScreen(clampedXmax, clampedYmax);
-      const w = Math.max(20, brRaw.x - tlRaw.x);
-      const h = Math.max(20, brRaw.y - tlRaw.y);
+      const w = Math.max(18, brRaw.x - tlRaw.x);
+      const h = Math.max(18, brRaw.y - tlRaw.y);
       const bx = pt.x - w / 2;
       const by = pt.y - h / 2;
 
       const pulse = 0.75 + 0.25 * Math.sin(timeMs * 0.005 + pinNumber);
-      ctx.strokeStyle = color;
-      ctx.lineWidth = isSelected ? 2.4 : 1.6;
-      ctx.fillStyle = isSelected ? `${color}28` : `${color}12`;
+      ctx.strokeStyle = `${color}cc`;
+      ctx.lineWidth = isSelected ? 2.2 : 1.4;
+      ctx.fillStyle = isSelected ? `${color}28` : `${color}14`;
       ctx.fillRect(bx, by, w, h);
       ctx.strokeRect(bx, by, w, h);
 
       // Animated corner brackets
-      const tick = Math.min(10, w * 0.28, h * 0.28) * (0.9 + 0.15 * pulse);
-      ctx.lineWidth = isSelected ? 3.2 : 2.4;
+      const tick = Math.min(9, w * 0.28, h * 0.28) * (0.9 + 0.15 * pulse);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = isSelected ? 3 : 2.2;
       ctx.beginPath();
       ctx.moveTo(bx, by + tick);
       ctx.lineTo(bx, by);
@@ -833,106 +1009,85 @@ export function drawAiAnalysisOverlay(
       ctx.stroke();
     }
 
-    // Exact pinpoint core dot + micro-crosshair (NEVER large confusing circles)
-    const rot = (timeMs * 0.0016 + pinNumber * 0.7) % (Math.PI * 2);
-    const pulseOffset = Math.sin(timeMs * 0.0065 + pinNumber) * 1.4;
-    const reticleR = (isSelected ? 15 : 10.5) + pulseOffset;
+    if (isBlockage) {
+      // Animated blockage ripple & tight stenosis pinch ring
+      const ripplePhase = (timeMs * 0.0012 + pinNumber * 0.31) % 1;
+      const rippleR = 6 + ripplePhase * 16;
+      ctx.strokeStyle = `rgba(244, 63, 94, ${(1 - ripplePhase) * 0.75})`;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, rippleR, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Rotating focal reticle (compact & exact)
+    const rot = (timeMs * 0.0018 + pinNumber * 0.7) % (Math.PI * 2);
+    const pulseOffset = Math.sin(timeMs * 0.0065 + pinNumber) * 1.2;
+    const reticleR = (isSelected ? 14 : isNormal ? 7.5 : 9.5) + pulseOffset;
 
     if (isSelected) {
-      // Subtle focused outer pulse ring only when clicked/selected
-      const outerR = 20 + Math.sin(timeMs * 0.008) * 3;
-      ctx.strokeStyle = `${color}88`;
+      const outerR = 20 + Math.sin(timeMs * 0.008) * 2.5;
+      ctx.strokeStyle = '#ffffffcc';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
       ctx.arc(pt.x, pt.y, outerR, 0, Math.PI * 2);
       ctx.stroke();
     }
 
-    // Rotating 4-arc precision target reticle
     ctx.strokeStyle = color;
     ctx.lineWidth = isSelected ? 2.2 : 1.7;
-    for (let q = 0; q < 4; q++) {
-      const aStart = rot + q * (Math.PI / 2) + 0.22;
-      const aEnd = rot + (q + 1) * (Math.PI / 2) - 0.22;
+    const segments = isNormal ? 2 : 4;
+    for (let q = 0; q < segments; q++) {
+      const span = (Math.PI * 2) / segments;
+      const aStart = rot + q * span + 0.22;
+      const aEnd = rot + (q + 1) * span - 0.22;
       ctx.beginPath();
       ctx.arc(pt.x, pt.y, reticleR, aStart, aEnd);
       ctx.stroke();
     }
 
-    // 4 tiny precision crosshair ticks pointing inward to the exact spot
-    ctx.strokeStyle = '#ffffffcc';
-    ctx.lineWidth = 1.1;
-    const tickIn = 4.5;
-    const tickOut = reticleR - 1.5;
-    if (tickOut > tickIn) {
+    // Tiny precision center glow point
+    ctx.fillStyle = '#070a0f';
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, 3.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Optional digit-only badge (hidden by default so screen stays pure color effects)
+    if (showPinNumbers || isSelected) {
+      const badgeX = pt.x + (isSelected ? 19 : 15);
+      const badgeY = pt.y - (isSelected ? 19 : 15);
+      const badgeR = isSelected ? 9.5 : 8;
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.1;
       ctx.beginPath();
-      ctx.moveTo(pt.x - tickOut, pt.y);
-      ctx.lineTo(pt.x - tickIn, pt.y);
-      ctx.moveTo(pt.x + tickIn, pt.y);
-      ctx.lineTo(pt.x + tickOut, pt.y);
-      ctx.moveTo(pt.x, pt.y - tickOut);
-      ctx.lineTo(pt.x, pt.y - tickIn);
-      ctx.moveTo(pt.x, pt.y + tickIn);
-      ctx.lineTo(pt.x, pt.y + tickOut);
+      ctx.moveTo(pt.x + 5, pt.y - 5);
+      ctx.lineTo(badgeX - 4, badgeY + 4);
       ctx.stroke();
+
+      ctx.fillStyle = '#070a0f';
+      ctx.beginPath();
+      ctx.arc(badgeX, badgeY, badgeR + 1.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(badgeX, badgeY, badgeR, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `700 ${isSelected ? 10 : 9}px "IBM Plex Mono", monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(pinNumber), badgeX, badgeY + 0.5);
     }
-
-    // Exact center pinpoint dot with dark contrast rim
-    ctx.fillStyle = '#070a0f';
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y, 4.2, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y, 2.8, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Leader line + Numbered Color-Coded Pin Badge (1, 2, 3...)
-    const badgeX = pt.x + (isSelected ? 21 : 17);
-    const badgeY = pt.y - (isSelected ? 21 : 17);
-    const badgeR = isSelected ? 10.5 : 9;
-
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 1.3;
-    ctx.beginPath();
-    ctx.moveTo(pt.x + 7, pt.y - 7);
-    ctx.lineTo(badgeX - 5, badgeY + 5);
-    ctx.stroke();
-
-    ctx.fillStyle = '#070a0f';
-    ctx.beginPath();
-    ctx.arc(badgeX, badgeY, badgeR + 1.5, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.arc(badgeX, badgeY, badgeR, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = '#ffffff';
-    ctx.font = `700 ${isSelected ? 11 : 10}px "IBM Plex Mono", monospace`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(String(pinNumber), badgeX, badgeY + 0.5);
 
     ctx.restore();
-
-    if (isSelected || showAllTextCallouts) {
-      const pctSuffix =
-        f.estimatedSeverityPct > 0
-          ? ` (~${Math.round(f.estimatedSeverityPct)}%)`
-          : '';
-      const labelText = `#${pinNumber} ${f.category.toUpperCase()}: ${f.label}${pctSuffix}`;
-      drawScrimmedLabel(
-        ctx,
-        labelText,
-        badgeX + badgeR + 6,
-        badgeY,
-        '#f8fafc',
-        color
-      );
-    }
   }
 }
 
@@ -949,6 +1104,7 @@ export function renderViewportScene(
     analysis: AiRunAnalysis;
     selectedFindingId: string | null;
     showFlowVectors: boolean;
+    showPinNumbers?: boolean;
     timeMs?: number;
   } | null
 ): ImageTransform | null {
@@ -977,7 +1133,8 @@ export function renderViewportScene(
     viewport.windowWidth,
     viewport.invert,
     viewport.dsaEnabled,
-    viewport.shutterEnabled
+    viewport.shutterEnabled,
+    viewport.colorMap
   );
 
   const transform = computeImageTransform(
@@ -1012,7 +1169,8 @@ export function renderViewportScene(
       aiOverlay.selectedFindingId,
       aiOverlay.showFlowVectors,
       frameIndex,
-      aiOverlay.timeMs ?? performance.now()
+      aiOverlay.timeMs ?? performance.now(),
+      aiOverlay.showPinNumbers ?? false
     );
   }
 
@@ -1020,6 +1178,83 @@ export function renderViewportScene(
     drawHospitalHud(ctx, cssW, cssH, run, frameIndex, viewport, transform);
   }
 
+  if (viewport.futuristicHologram) {
+    drawFuturisticHologramOverlay(ctx, cssW, cssH, transform, frameIndex, run);
+  }
+
   ctx.restore();
   return transform;
+}
+
+function drawFuturisticHologramOverlay(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  transform: ImageTransform,
+  frameIndex: number,
+  run: DicomRun
+) {
+  ctx.save();
+  ctx.fillStyle = 'rgba(0, 240, 255, 0.04)';
+  for (let y = 0; y < height; y += 4) {
+    ctx.fillRect(0, y, width, 1);
+  }
+
+  ctx.strokeStyle = '#00f0ff';
+  ctx.lineWidth = 1.5;
+  const bSz = 24;
+  const margin = 16;
+
+  ctx.beginPath();
+  ctx.moveTo(margin, margin + bSz);
+  ctx.lineTo(margin, margin);
+  ctx.lineTo(margin + bSz, margin);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(width - margin - bSz, margin);
+  ctx.lineTo(width - margin, margin);
+  ctx.lineTo(width - margin, margin + bSz);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(margin, height - margin - bSz);
+  ctx.lineTo(margin, height - margin);
+  ctx.lineTo(margin + bSz, height - margin);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(width - margin - bSz, height - margin);
+  ctx.lineTo(width - margin, height - margin);
+  ctx.lineTo(width - margin, height - margin - bSz);
+  ctx.stroke();
+
+  const cx = transform.drawX + transform.drawW / 2;
+  const cy = transform.drawY + transform.drawH / 2;
+  ctx.strokeStyle = 'rgba(0, 240, 255, 0.4)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 45, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(cx - 55, cy);
+  ctx.lineTo(cx - 20, cy);
+  ctx.moveTo(cx + 20, cy);
+  ctx.lineTo(cx + 55, cy);
+  ctx.moveTo(cx, cy - 55);
+  ctx.lineTo(cx, cy - 20);
+  ctx.moveTo(cx, cy + 20);
+  ctx.lineTo(cx, cy + 55);
+  ctx.stroke();
+
+  ctx.font = '600 10.5px "IBM Plex Mono", monospace';
+  ctx.fillStyle = '#00f0ff';
+  ctx.textAlign = 'center';
+  ctx.fillText(
+    `AI HOLO-PACS // FRAME ${frameIndex + 1}/${run.numFrames} // VASCULAR AI ACTIVE`,
+    width / 2,
+    height - 36
+  );
+  ctx.restore();
 }

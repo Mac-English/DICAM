@@ -6,6 +6,25 @@ export type ToolMode = 'wl' | 'pan' | 'ruler' | 'qca';
 
 export type WlPresetName = 'default' | 'coronary' | 'stentboost' | 'fluoro';
 
+export type ColorMapPreset =
+  | 'grayscale'
+  | 'angiocrimson'
+  | 'thermal'
+  | 'vascular_cyan'
+  | 'gold_xray'
+  | 'rainbow_pet'
+  | 'organ_color';
+
+export type AiProviderId = 'gemini' | 'openai' | 'anthropic' | 'custom';
+
+export interface AiProviderInfo {
+  id: AiProviderId;
+  label: string;
+  model: string;
+  configured: boolean;
+  secretHint: string;
+}
+
 export type CoronaryVessel =
   | 'LAD'
   | 'LCx'
@@ -187,6 +206,9 @@ export interface ViewportState {
   shutterEnabled: boolean;
   dsaEnabled: boolean;
   hudVisible: boolean;
+  colorMap: ColorMapPreset;
+  futuristicHologram: boolean;
+  sharpen: boolean;
 }
 
 export type VideoExportScope = 'all' | 'cine_stent' | 'filtered' | 'current';
@@ -222,6 +244,8 @@ export type AiFindingCategory =
 export interface AiFlowVector {
   fromX: number;
   fromY: number;
+  ctrlX?: number;
+  ctrlY?: number;
   toX: number;
   toY: number;
   label: string;
@@ -274,6 +298,7 @@ export interface AiRunAnalysis {
   };
   analyzedAt: string;
   modelUsed: string;
+  providerUsed?: AiProviderId;
   analyzedFrameCount?: number;
   totalFrameCount?: number;
 }

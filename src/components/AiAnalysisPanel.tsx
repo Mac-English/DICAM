@@ -9,6 +9,7 @@ import {
   EyeOff,
   FileText,
   Film,
+  Hash,
   Loader2,
   Maximize2,
   Minimize2,
@@ -21,6 +22,8 @@ import { renderViewportScene } from '../canvasRenderer';
 import { formatCArmAngle, inferCoronaryTerritory } from '../qcaTools';
 import type {
   AiLocalizedFinding,
+  AiProviderId,
+  AiProviderInfo,
   AiRunAnalysis,
   DicomRun,
   QcaMeasurement,
@@ -34,11 +37,16 @@ interface AiAnalysisPanelProps {
   isLoading: boolean;
   allFramesProgress: { active: boolean; done: number; total: number } | null;
   error: string | null;
+  providers: AiProviderInfo[];
+  selectedProvider: AiProviderId;
+  onSelectProvider: (provider: AiProviderId) => void;
   aiOverlayVisible: boolean;
   showFlowVectors: boolean;
+  showPinNumbers: boolean;
   selectedFindingId: string | null;
   onToggleOverlay: () => void;
   onToggleFlowVectors: () => void;
+  onTogglePinNumbers: () => void;
   onSelectFinding: (id: string | null) => void;
   onJumpToFrame: (frameIndex: number) => void;
   onRunAnalysis: (
@@ -156,11 +164,16 @@ export const AiAnalysisPanel: React.FC<AiAnalysisPanelProps> = ({
   isLoading,
   allFramesProgress,
   error,
+  providers,
+  selectedProvider,
+  onSelectProvider,
   aiOverlayVisible,
   showFlowVectors,
+  showPinNumbers,
   selectedFindingId,
   onToggleOverlay,
   onToggleFlowVectors,
+  onTogglePinNumbers,
   onSelectFinding,
   onJumpToFrame,
   onRunAnalysis,
@@ -170,6 +183,7 @@ export const AiAnalysisPanel: React.FC<AiAnalysisPanelProps> = ({
 }) => {
   const isAllFramesActive = Boolean(allFramesProgress?.active);
   const canMultiFrame = Boolean(activeRun && activeRun.numFrames > 1);
+  const currentProviderInfo = providers.find((p) => p.id === selectedProvider);
 
   return (
     <aside className="flex h-full w-[365px] shrink-0 flex-col border-l border-slate-200 dark:border-slate-800/80 bg-white dark:bg-[#11151c]">
@@ -178,7 +192,7 @@ export const AiAnalysisPanel: React.FC<AiAnalysisPanelProps> = ({
         <div className="flex items-center gap-2">
           <Brain className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />
           <h2 className="text-xs font-semibold tracking-wide text-slate-900 dark:text-slate-100">
-            AI Pinpoint &amp; Flow Inspector
+            AI Color FX &amp; Flow Inspector
           </h2>
         </div>
         <div className="flex items-center gap-1">
@@ -207,6 +221,46 @@ export const AiAnalysisPanel: React.FC<AiAnalysisPanelProps> = ({
 
       {/* Action Trigger Controls */}
       <div className="space-y-2 border-b border-slate-200 dark:border-slate-800/80 bg-slate-50 dark:bg-[#0d1016] p-3">
+        {/* Multi-Provider AI Selector */}
+        <div className="flex items-center justify-between gap-2 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11151c] px-2.5 py-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span
+              className={`h-2 w-2 rounded-full ${
+                currentProviderInfo?.configured ? 'bg-emerald-500' : 'bg-amber-500'
+              }`}
+            />
+            <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+              AI Model
+            </span>
+          </div>
+          <select
+            value={selectedProvider}
+            disabled={isLoading}
+            onChange={(e) => onSelectProvider(e.target.value as AiProviderId)}
+            className="min-w-0 flex-1 rounded bg-transparent text-right text-[11.5px] font-semibold text-slate-900 dark:text-slate-100 focus:outline-none disabled:opacity-60"
+            aria-label="Select AI Provider"
+          >
+            {providers.length > 0 ? (
+              providers.map((p) => (
+                <option
+                  key={p.id}
+                  value={p.id}
+                  className="bg-white text-slate-900 dark:bg-[#11151c] dark:text-slate-100"
+                >
+                  {p.label} ({p.model}){p.configured ? '' : ' — Off'}
+                </option>
+              ))
+            ) : (
+              <>
+                <option value="gemini">Google Gemini (gemini-4-hydrogen)</option>
+                <option value="openai">ChatGPT (OpenAI)</option>
+                <option value="anthropic">Claude (Anthropic)</option>
+                <option value="custom">Custom AI (OpenAI-Compatible)</option>
+              </>
+            )}
+          </select>
+        </div>
+
         <div className="grid grid-cols-1 gap-1.5">
           <button
             type="button"
@@ -297,37 +351,53 @@ export const AiAnalysisPanel: React.FC<AiAnalysisPanelProps> = ({
           </div>
         )}
 
-        {/* Canvas Overlay Toggles */}
+        {/* Canvas Overlay Toggles (Zero-Text Color FX default) */}
         {analysis && (
-          <div className="flex items-center justify-between gap-2 pt-0.5">
+          <div className="flex items-center justify-between gap-1.5 pt-0.5">
             <button
               type="button"
               onClick={onToggleOverlay}
-              className={`flex flex-1 items-center justify-center gap-1.5 rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+              className={`flex flex-1 items-center justify-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
                 aiOverlayVisible
                   ? 'border-cyan-500 bg-cyan-50 dark:bg-cyan-500/15 text-cyan-800 dark:text-cyan-200'
                   : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0b0d10] text-slate-500 dark:text-slate-400'
               }`}
+              title="Toggle glowing pinpoint color effects on X-ray"
             >
               {aiOverlayVisible ? (
                 <Eye className="h-3 w-3" />
               ) : (
                 <EyeOff className="h-3 w-3" />
               )}
-              <span>Pinpoint Pins (#1..N)</span>
+              <span>Color FX</span>
             </button>
 
             <button
               type="button"
               onClick={onToggleFlowVectors}
-              className={`flex flex-1 items-center justify-center gap-1.5 rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+              className={`flex flex-1 items-center justify-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
                 showFlowVectors && aiOverlayVisible
                   ? 'border-cyan-500 bg-cyan-50 dark:bg-cyan-500/15 text-cyan-800 dark:text-cyan-200'
                   : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0b0d10] text-slate-500 dark:text-slate-400'
               }`}
+              title="Toggle animated blood/fluid flow streams"
             >
               <Navigation className="h-3 w-3" />
-              <span>Flow Motion</span>
+              <span>Flow Stream</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onTogglePinNumbers}
+              className={`flex items-center justify-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+                showPinNumbers && aiOverlayVisible
+                  ? 'border-cyan-500 bg-cyan-50 dark:bg-cyan-500/15 text-cyan-800 dark:text-cyan-200'
+                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0b0d10] text-slate-500 dark:text-slate-400'
+              }`}
+              title="Optionally show tiny index digits (1, 2, 3) next to color highlights"
+            >
+              <Hash className="h-3 w-3" />
+              <span>Pins</span>
             </button>
           </div>
         )}
@@ -606,9 +676,11 @@ interface AiBigScreenModalProps {
   analysis: AiRunAnalysis;
   aiOverlayVisible: boolean;
   showFlowVectors: boolean;
+  showPinNumbers: boolean;
   selectedFindingId: string | null;
   onToggleOverlay: () => void;
   onToggleFlowVectors: () => void;
+  onTogglePinNumbers: () => void;
   onSelectFinding: (id: string | null) => void;
   onJumpToFrame: (frameIndex: number) => void;
   onClose: () => void;
@@ -623,9 +695,11 @@ export const AiBigScreenModal: React.FC<AiBigScreenModalProps> = ({
   analysis,
   aiOverlayVisible,
   showFlowVectors,
+  showPinNumbers,
   selectedFindingId,
   onToggleOverlay,
   onToggleFlowVectors,
+  onTogglePinNumbers,
   onSelectFinding,
   onJumpToFrame,
   onClose,
@@ -666,6 +740,7 @@ export const AiBigScreenModal: React.FC<AiBigScreenModalProps> = ({
               analysis,
               selectedFindingId,
               showFlowVectors,
+              showPinNumbers,
               timeMs,
             }
           : null
@@ -699,6 +774,7 @@ export const AiBigScreenModal: React.FC<AiBigScreenModalProps> = ({
     analysis,
     aiOverlayVisible,
     showFlowVectors,
+    showPinNumbers,
     selectedFindingId,
   ]);
 
@@ -767,7 +843,7 @@ export const AiBigScreenModal: React.FC<AiBigScreenModalProps> = ({
             ) : (
               <EyeOff className="h-3.5 w-3.5" />
             )}
-            <span>Pinpoint Pins (#1..N)</span>
+            <span>Color FX</span>
           </button>
 
           <button
@@ -780,7 +856,20 @@ export const AiBigScreenModal: React.FC<AiBigScreenModalProps> = ({
             }`}
           >
             <Navigation className="h-3.5 w-3.5" />
-            <span>Flow Motion</span>
+            <span>Flow Stream</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onTogglePinNumbers}
+            className={`flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-medium ${
+              showPinNumbers && aiOverlayVisible
+                ? 'border-cyan-500 bg-cyan-50 dark:bg-cyan-500/15 text-cyan-800 dark:text-cyan-200'
+                : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0b0d10] text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            <Hash className="h-3.5 w-3.5" />
+            <span>Pins</span>
           </button>
 
           <button

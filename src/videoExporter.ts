@@ -71,7 +71,8 @@ export async function saveFramePng(
     viewport.windowWidth,
     viewport.invert,
     viewport.dsaEnabled,
-    viewport.shutterEnabled
+    viewport.shutterEnabled,
+    viewport.colorMap
   );
 
   const transform = computeImageTransform(
@@ -164,7 +165,8 @@ export async function exportRunGif(
       viewport.windowWidth,
       viewport.invert,
       viewport.dsaEnabled,
-      viewport.shutterEnabled
+      viewport.shutterEnabled,
+      viewport.colorMap
     );
     const transform = computeImageTransform(
       size,
@@ -622,7 +624,8 @@ export async function exportStudyVideo(
             ww,
             invert,
             options.applyDsa,
-            shutterOn
+            shutterOn,
+            activeViewport.colorMap
           );
           const transform = computeImageTransform(
             size,
@@ -663,6 +666,9 @@ export async function exportStudyVideo(
                 shutterEnabled: shutterOn,
                 dsaEnabled: options.applyDsa,
                 hudVisible: true,
+                colorMap: activeViewport.colorMap,
+                futuristicHologram: activeViewport.futuristicHologram,
+                sharpen: activeViewport.sharpen,
               },
               transform
             );
@@ -771,7 +777,8 @@ export async function exportStudyVideo(
         ww,
         invert,
         options.applyDsa,
-        shutterOn
+        shutterOn,
+        activeViewport.colorMap
       );
       const transform = computeImageTransform(
         size,
@@ -809,6 +816,9 @@ export async function exportStudyVideo(
             shutterEnabled: shutterOn,
             dsaEnabled: options.applyDsa,
             hudVisible: true,
+            colorMap: activeViewport.colorMap,
+            futuristicHologram: activeViewport.futuristicHologram,
+            sharpen: activeViewport.sharpen,
           },
           transform
         );
